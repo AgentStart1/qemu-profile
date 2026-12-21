@@ -36,7 +36,19 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf qemu-utils qemu-system-x86
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf qemu-utils qemu-system-x86 openssh-client
+          sudo apt-get install -y xvfb xauth dbus-x11 openbox xdotool fonts-noto-cjk python3-pyatspi python3-pil at-spi2-core
+      - name: Windows TCG and image tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install qemu --no-progress -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $env:ProgramFiles "qemu"
+          foreach ($tool in "qemu-system-x86_64.exe", "qemu-img.exe") {
+            if (!(Test-Path -LiteralPath (Join-Path $bin $tool))) { throw "Missing $tool" }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
       - run: rustup component add rustfmt clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -52,6 +64,15 @@ jobs:
       - run: cargo build --locked --release -p qemu-profile
       - run: npm run bundle
       - run: python scripts/package.py
+      - name: Exercise the extracted release with only QEMU on PATH
+        run: python tests/native.py --archive artifacts --shutdown-timeout
+      - name: Verify the Linux desktop in an isolated display
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- xvfb-run -a -s "-screen 0 1400x1000x24" sh -c '
+            openbox >/dev/null 2>&1 &
+            /usr/bin/python3 tests/linux_desktop.py --archive artifacts
+          '
       - name: Verify independent TCG guests and stdio transport
         if: runner.os == 'Linux'
         run: |

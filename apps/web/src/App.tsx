@@ -506,6 +506,12 @@ function Details({ host, state, m }: Props & { m: Machine }) {
     (m.launcherOwner === "owner-exited" ||
       (m.launcherOwner === "absent" && !m.busy));
   const action = interrupted ? "stop" : primary(m);
+  const verification =
+    state.verified?.id === m.id &&
+    state.verified.launch === m.launch &&
+    m.state === "ready"
+      ? state.verified
+      : null;
   const other = otherBackend(state, m);
   return (
     <>
@@ -749,7 +755,7 @@ function Details({ host, state, m }: Props & { m: Machine }) {
             )}
             {m.servicePort && (
               <Service
-                name="Appium 隧道"
+                name="Appium 本机转发"
                 port={m.servicePort}
                 ok={m.serviceReady}
                 status={m.serviceStatus}
@@ -757,11 +763,27 @@ function Details({ host, state, m }: Props & { m: Machine }) {
             )}
             <Service
               name="QMP"
-              port={m.qmpPort}
+              port={null}
+              status={m.qmpReady ? "ready" : undefined}
               ok={m.qmpReady ?? (m.screenAvailable ? true : null)}
             />
             <small className="mono">ID · {m.id}</small>
           </div>
+          {verification && (
+            <div className="line verified">
+              <ShieldCheck size={15} />
+              <span>
+                客户机核验 ·{" "}
+                {new Date(verification.at).toLocaleTimeString("zh-CN", {
+                  hour12: false,
+                })}
+              </span>
+              <strong>SSH 身份已确认</strong>
+              {m.servicePort && (
+                <strong>Appium · {serviceText[verification.service]}</strong>
+              )}
+            </div>
+          )}
         </div>
       )}
     </>

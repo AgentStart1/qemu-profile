@@ -127,6 +127,12 @@ export type State = Readonly<{
   modal: Modal | null;
   working: string | null;
   jobs: Readonly<Record<string, string>>;
+  verified: Readonly<{
+    id: string;
+    launch: string;
+    at: number;
+    service: ServiceState;
+  }> | null;
   error: string | null;
   connectionError: string | null;
 }>;
@@ -144,6 +150,7 @@ const initial: State = {
   modal: null,
   working: null,
   jobs: {},
+  verified: null,
   error: null,
   connectionError: null,
 };
@@ -442,8 +449,27 @@ export class Library extends Store<State> {
   }
   health(m: Machine) {
     return this.task("核验服务", async () => {
+      this.patch({ verified: null });
       const checked = await this.api.health(m.id);
-      if (checked.launch !== m.launch) throw Error("实例已变化，请刷新后重试");
+      const current = this.getSnapshot().report.machines.find(
+        (item) => item.id === m.id,
+      );
+      if (
+        !checked.launch ||
+        checked.launch !== m.launch ||
+        current?.launch !== m.launch
+      )
+        throw Error("实例已变化，请刷新后重试");
+      if (checked.sshStatus === "ready") {
+        this.patch({
+          verified: {
+            id: m.id,
+            launch: checked.launch,
+            at: this.scheduler.now(),
+            service: checked.serviceStatus ?? "unknown",
+          },
+        });
+      }
       return {
         kind: "report",
         title: m.name + " · 服务检查",

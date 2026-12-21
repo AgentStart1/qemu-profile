@@ -104,6 +104,7 @@ function display(machines: Machine[]) {
     environment: async () => [null, []],
     report: async () => ({ machines, warnings: [] }),
     screen: vi.fn(),
+    health: vi.fn(),
     execute: vi.fn(),
     copyAddress: vi.fn().mockResolvedValue(undefined),
   };
@@ -246,5 +247,29 @@ it("offers recovery for a retained lease without enabling shutdown", async () =>
   await user.click(screen.getByRole("button", { name: "恢复" }));
   await user.click(screen.getByRole("button", { name: "确认恢复" }));
   expect(api.execute).toHaveBeenCalledExactlyOnceWith(vm, "recover", null);
+  host.close();
+});
+
+it("keeps a timestamped guest health result separate from the local Appium port", async () => {
+  const { user, api, host } = display([nativeGuest]);
+  api.health.mockResolvedValue({
+    ...nativeGuest,
+    sshStatus: "ready",
+    serviceStatus: "ready",
+  });
+  await user.click(await screen.findByRole("button", { name: "查看 sample" }));
+  await user.click(screen.getByRole("button", { name: "核验服务" }));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByTitle("关闭"));
+  expect(screen.getByText("Appium · 健康")).toBeTruthy();
+  expect(screen.getByText(/· 异常/)).toBeTruthy();
+  api.health.mockResolvedValue({
+    ...nativeGuest,
+    launch: "later",
+    sshStatus: "ready",
+  });
+  await user.click(screen.getByRole("button", { name: "核验服务" }));
+  await screen.findByText(/实例已变化/);
+  expect(screen.queryByText("SSH 身份已确认")).toBeNull();
   host.close();
 });

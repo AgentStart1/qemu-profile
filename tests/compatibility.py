@@ -39,6 +39,56 @@ async def check_server(cli, env):
                 assert not {'state_dir', 'revision', 'launch', 'access_key'}.intersection(item)
 
 
+def compare_plan(run, name):
+    filename = name + '.json'
+    # Use the shipped Python code as an oracle only in this compatibility test.
+    legacy = json.loads(run('guest', 'plan', filename))
+    plan = json.loads(run('plan', name, '--json'))
+    args = plan['args'].copy()
+    assert args[1] == name + '-' + '0' * 32
+    args[1] = name
+    assert args[6:9] == ['-S', '-uuid', '00000000-0000-0000-0000-000000000000']
+    del args[6:9]  # extra paused admission and per-generation UUID in Rust
+    assert args[-2] == '-qmp' and args[-1].startswith('unix:') and 'qpf' in args[-1]
+    del args[-2:]  # separate private force channel
+    assert legacy == [plan['executable'], *args], (legacy, args)
+
+
+def compare_variants(root, run, profile):
+    # Use additional installed profiles only after checking the original
+    # two-instance MCP library. Planning must never touch firmware or disks.
+    for name in ('windows-devices', 'ubuntu-headless'):
+        state = root / (name + ' state')
+        state.mkdir()
+        ssh, qmp = ports()
+        extra = dict(profile, name=name, state_dir=state.name, ssh_port=ssh, qmp_port=qmp,
+                     memory=2048, cpus=2, qemu_runtime='system')
+        if name == 'windows-devices':
+            del extra['base_image']
+            extra.update(os='windows', installer_iso='unused.iso', qemu_args=[
+                '-machine', 'q35', '-accel', 'tcg', '-cpu', 'max', '-vga', 'std',
+                '-device', 'qemu-xhci', '-device', 'usb-tablet',
+            ], hardware_args=[
+                '-drive', 'file={state}/code.fd,if=pflash,format=raw,readonly=on,unit=0',
+                '-drive', 'file={state}/vars.fd,if=pflash,format=raw,unit=1',
+                '-drive', 'file={disk},if=none,format=qcow2,id=osdisk',
+                '-device', 'virtio-blk-pci,drive=osdisk',
+                '-netdev', 'user,id=net,hostfwd=tcp:127.0.0.1:{ssh_port}-:22',
+                '-device', 'e1000,netdev=net,mac=52:54:00:0a:0b:0c',
+            ])
+        else:
+            del extra['qmp_port']
+            extra.update(graphical=False, qemu_args=['-accel', 'kvm', '-cpu', 'host'])
+        marker = state / 'installed.json'
+        marker.write_text(json.dumps({'os': extra['os']}))
+        config = name + '.json'
+        (root / config).write_text(json.dumps(extra))
+        run('import', config, '--json')
+        compare_plan(run, name)
+        assert list(state.iterdir()) == [marker]
+    print('PASS: Windows UEFI, USB, virtio and headless Ubuntu KVM plan parity')
+
+
 def test(binary):
     cli = binary / ('qemu-profile.exe' if os.name == 'nt' else 'qemu-profile')
     with tempfile.TemporaryDirectory(prefix='qc-') as directory:
@@ -70,17 +120,7 @@ def test(binary):
         (home / 'installed.json').write_text('{"os":"ubuntu"}')
         (root / 'work.json').write_text(json.dumps(profile))
         run('import', 'work.json', '--json')
-        # Use the shipped Python code as an oracle only in this compatibility test.
-        legacy = json.loads(run('guest', 'plan', 'work.json'))
-        plan = json.loads(run('plan', 'work', '--json'))
-        args = plan['args'].copy()
-        assert args[1] == 'work-' + '0' * 32
-        args[1] = 'work'
-        assert args[6:9] == ['-S', '-uuid', '00000000-0000-0000-0000-000000000000']
-        del args[6:9]  # extra paused admission and per-generation UUID in Rust
-        assert args[-2] == '-qmp' and args[-1].startswith('unix:') and 'qpf' in args[-1]
-        del args[-2:]  # separate private force channel
-        assert legacy == [plan['executable'], *args], (legacy, args)
+        compare_plan(run, 'work')
         run('create', '--preset', 'disk', '--name', 'native', '--memory', '512', '--cpus', '1', '--disk-size', '64M', '--json')
         try:
             for name in ('work', 'native'):
@@ -118,6 +158,8 @@ def test(binary):
                 native = json.loads(run('status', 'native'))
                 if native.get('launch'):
                     run('stop', 'native', '--force', '--if-launch', native['launch'])
+
+        compare_variants(root, run, profile)
 
 
 if __name__ == '__main__':

@@ -13,7 +13,9 @@ mod native;
 mod platform;
 mod profile;
 mod qmp;
+mod services;
 mod storage;
+pub use services::Service;
 
 pub use catalog::{Catalog, Dashboard, Live, Machine, Phase};
 pub use lifecycle::{Action, Request};

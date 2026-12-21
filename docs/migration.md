@@ -6,12 +6,12 @@
 | --- | --- | --- | --- | --- |
 | guest_config.py、guest_registry.py 解析、发现、编辑 | 相对配置目录、HOME、注册表、Windows 路径别名 | profile、catalog | 部分迁移，注册表合并已原生 | CLI catalog |
 | lib.rs doctor、compat.rs → profile-bridge.py snapshot、screen | doctor 执行 python 和 bash，运行中查询和截图依赖 Python 与脚本树 | catalog、native、qmp | 待迁移工作机 | test-status、test-guest-panel |
-| guest_process.py、process_identity.py | Win32 句柄、作业、TCP 表，Linux /proc、pidfd、ss | platform | 部分迁移，仅通用盘 | test-guest-machine |
+| guest_process.py、process_identity.py | Win32 句柄、作业、TCP 表，Linux /proc、pidfd、ss | platform | 已拆分平台身份与监听器校验，信号仅限本次子进程 | test-guest-machine |
 | guest_lease.py、guest_session.py、guest_machine.py | session/test-environment/stop.guard，owner.json、dedicated.json、QEMU_GUEST_SCOPE、running.json v2/v3 | lease、work | 待迁移 | test-guest-recovery、test-guest-reuse |
 | guest_reconcile.py、guest_recovery.py 远端副作用和报告 | SSH、客户机 APT、systemd、报告清单 | 显式 guest recover | 保留，不能只按持有者退出清锁 | test-guest-recovery |
-| guest-vm.py arguments、guest_hardware.py、guest_qmp.py | qemu、固件、路径占位符、私有 AF_UNIX、旧面板回环 QMP | plan、qmp | 待迁移 | test-work-guests、test-guest-machine |
+| guest-vm.py arguments、guest_hardware.py、guest_qmp.py | qemu、固件、路径占位符、私有 AF_UNIX、旧面板回环 QMP | plan、hardware、qmp | 已迁移参数和请求关联，待交叉验证 | test-work-guests、test-guest-machine |
 | guest-vm.py run/stop、guest_reuse.py | installation.json、installed.json、runtime-requirements.json、known_hosts、SSH/ssh-keygen | work、services | 待迁移已安装的普通 Ubuntu 和 Windows | tests/compatibility.py |
-| guest_layers.py、guest_clone.py | qemu-img、disk-layer.json、模板、seed、平台离线适配器 | storage | 待迁移，禁止复制带身份的工作盘 | test-guest-layers |
+| guest_layers.py、guest_clone.py | qemu-img、disk-layer.json、模板、seed、平台离线适配器 | storage、installation | 已迁移回执与分层，克隆待接入，禁止复制带身份的工作盘 | test-guest-layers |
 | whpx_runtime.py | 既有缓存清单和配方，构建另需 Python → MSYS2 Bash、objdump | plan | 迁移已准备运行时的选择和验证，构建保留 | test-whpx-runtime |
 | guest-vm.py install、guest_seed.py、windows_image.py | Python、pycdlib、平台介质工具、PowerShell | compat | 保留至 0.3 | test-work-guests |
 | macos_*.py、reims_runtime.py、virgl_runtime.py、prepare-appium-runtime.py | Python、Shell、GPU 及外部构建工具 | compat | 保留特殊运行时与部署 | test-macos-desktop、test-virgl-runtime |

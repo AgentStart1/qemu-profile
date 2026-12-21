@@ -17,7 +17,9 @@ hostname = "0.4"
 libmkiso = "0.1.5"
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "key-ecdsa", "key-rsa", "hash-sha1"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
-ureq = { version = "3", default-features = false }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]

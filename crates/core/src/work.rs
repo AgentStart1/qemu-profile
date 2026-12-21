@@ -99,8 +99,26 @@ pub fn execute(c: &Catalog, p: &Profile, d: &Value, request: &Request) -> Result
                     r.phase != Phase::RuntimeUncertain,
                     "Resolve uncertain guest work before restart"
                 );
-                installation::check(p, d)?;
-                Plan::work(p, d, &lease::token(), false)?;
+                // Validate the next boot while the old guest can still be kept
+                // running. Disk locks and occupied ports are rechecked after exit.
+                ensure!(
+                    installation::check(p, d)?,
+                    "Finish clone acceptance before restart"
+                );
+                let candidate = Plan::work(p, d, &lease::token(), true)?;
+                let listeners = platform::listeners(r.pid)?;
+                check_ports(
+                    candidate
+                        .ports
+                        .into_iter()
+                        .chain(p.service)
+                        .filter(|port| !listeners.contains(port)),
+                )?;
+                storage::run(
+                    command(crate::plan::image_tool(d)?).arg("--version"),
+                    "probe",
+                )?;
+                Acceptance::new(p, d, true, None)?;
             }
             stop(c, p, &mut r, request, &guards)?;
             if request.action != Action::Restart {
@@ -118,7 +136,7 @@ pub fn execute(c: &Catalog, p: &Profile, d: &Value, request: &Request) -> Result
     }
     let launch = lease::token();
     let plan = Plan::work(p, d, &launch, true)?;
-    check_ports(p.service)?;
+    check_ports(plan.ports.iter().copied().chain(p.service))?;
     if exists(&h.join(storage::BOOTSTRAP))? {
         ensure!(
             installed && item.is_some_and(|i| i["clone"] != true),

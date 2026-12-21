@@ -160,6 +160,11 @@ fn program(d: &Value, key: &str, default: &str) -> Result<PathBuf> {
         Some(v) => v.as_str().context("Invalid executable path")?,
         None => default,
     };
+    executable(name)?;
+    Ok(name.into())
+}
+
+pub fn executable(name: &str) -> Result<()> {
     ensure!(
         !name.is_empty()
             && !name.contains('\0')
@@ -167,7 +172,7 @@ fn program(d: &Value, key: &str, default: &str) -> Result<PathBuf> {
             && !name.to_lowercase().ends_with(".bat"),
         "Expected a native executable"
     );
-    Ok(name.into())
+    Ok(())
 }
 pub fn image_tool(d: &Value) -> Result<PathBuf> {
     program(d, "qemu_img", "qemu-img")
@@ -299,7 +304,6 @@ impl Plan {
     }
 
     pub fn preflight(&self) -> Result<()> {
-        check_ports(self.ports.iter().copied())?;
         let output = crate::command(&self.executable)
             .args(["-accel", "help"])
             .output()

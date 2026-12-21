@@ -101,6 +101,8 @@ enum Cmd {
     },
     Screenshot {
         machine: String,
+        #[arg(long)]
+        if_launch: Option<String>,
         /// New PNG file or - for stdout.
         #[arg(short, long)]
         output: PathBuf,
@@ -433,8 +435,12 @@ fn dispatch(cli: Cli) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&c.health(&machine)?)?)
         }
         Cmd::Plan { machine } => println!("{}", serde_json::to_string_pretty(&c.plan(&machine)?)?),
-        Cmd::Screenshot { machine, output } => {
-            let data = c.screenshot(&machine, None)?;
+        Cmd::Screenshot {
+            machine,
+            output,
+            if_launch,
+        } => {
+            let data = c.screenshot(&machine, if_launch.as_deref())?;
             if output.as_os_str() == "-" {
                 std::io::stdout().lock().write_all(&data)?;
             } else {

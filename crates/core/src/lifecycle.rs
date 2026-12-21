@@ -139,6 +139,14 @@ impl Catalog {
             );
             let wait = request.wait || action == Action::Restart;
             if p.engine == Engine::Disk {
+                if action == Action::Restart {
+                    self.plan(&id)?.preflight()?;
+                    if let Some(iso) = doc.data["installer_iso"].as_str() {
+                        crate::platform::plain(std::path::Path::new(iso))
+                            .context("Boot ISO unavailable")?;
+                    }
+                    crate::storage::run(crate::command("qemu-img").arg("--version"), "probe")?;
+                }
                 native::stop(
                     p,
                     live.launch.as_deref().context("No verified launch")?,

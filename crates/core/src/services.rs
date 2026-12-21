@@ -340,6 +340,7 @@ impl Acceptance {
                         .replace("{ssh_port}", &port))
                 })
                 .collect::<Result<Vec<_>>>()?;
+            crate::plan::executable(&argv[0])?;
             return Ok(Self::Custom {
                 argv,
                 home: p.home.clone(),

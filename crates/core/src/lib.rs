@@ -1,5 +1,6 @@
 //! Local VM catalog. File locks serialize writers across CLI and desktop processes.
 //! A profile is data. Only an explicit lifecycle command may execute a runtime.
+mod alpine;
 mod catalog;
 mod clone;
 pub use clone::CloneMode;

@@ -193,6 +193,10 @@ def verify(binary, root, env):
     assert not any(report[k] for k in ('python', 'bash', 'runtime'))
     assert run('list', program=binary / CLI)['machines'] == []
     assert not (standalone / 'runtime').exists()
+    # A legacy backend in the same library must not require an interpreter.
+    (Path(env['QEMU_ALPINE_BASE_DIR']) / 'vms/alpine-docker').mkdir(parents=True)
+    assert run('status', 'alpine-docker')['state'] == 'stopped'
+    assert run('list', program=binary / CLI)['warnings'] == []
 
     home, profile = fixture(root, 'work', cli)
     reg = Path(env['QEMU_GUESTS_REGISTRY_DIR'])
@@ -203,7 +207,7 @@ def verify(binary, root, env):
     assert status()['id'] == vm_id and not status()['managed']
     denied('start', 'work')
     assert run('import', 'work.json')['id'] == vm_id
-    assert len(run('list')['machines']) == 1
+    assert [v['id'] for v in run('list')['machines'] if v['os'] == 'ubuntu'] == [vm_id]
     denied('import', 'work.json')
     assert status()['managed'] and status()['nativeLifecycle']
     assert all(x not in json.dumps(status()) for x in ('private-test-key', 'state_dir', 'access_key'))

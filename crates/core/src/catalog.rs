@@ -1,5 +1,5 @@
 use crate::profile::{AlpineNetwork, Profile, digest, identifier, resolve};
-use crate::{Document, Engine, compat, lock, native, private_dir, publish, user_home};
+use crate::{Document, Engine, lock, native, private_dir, publish, user_home};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -433,7 +433,7 @@ impl Catalog {
         match p.engine {
             Engine::Disk => native::status(p),
             Engine::Work => crate::machine::status(p),
-            Engine::Alpine => compat::alpine_status(self, p),
+            Engine::Alpine => crate::alpine::status(p),
         }
     }
 

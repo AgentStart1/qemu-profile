@@ -55,19 +55,26 @@ fn import_is_inert_and_preserves_extensions_and_relative_paths() {
     let lab = Lab::new();
     let mut d = ubuntu();
     d["acceptance"] = json!(["never-run-during-import"]);
-    lab.write("in.json", &d);
-    let before = fs::read(lab.dir.path().join("in.json")).unwrap();
-    let id = lab.ok(&["import", "in.json", "--json"])["id"].clone();
+    let source = lab.dir.path().join("config");
+    fs::create_dir(&source).unwrap();
+    lab.write("config/in.json", &d);
+    let before = fs::read(source.join("in.json")).unwrap();
+    let id = lab.ok(&["import", "config/in.json", "--json"])["id"].clone();
     assert_eq!(lab.ok(&["list", "--json"])["machines"][0]["id"], id);
     let saved = lab.ok(&["show", "alpha"]);
     assert_eq!(saved["custom_extension"], d["custom_extension"]);
+    let image = Path::new(saved["base_image"].as_str().unwrap());
+    assert!(image.is_absolute());
+    assert_eq!(image.file_name().unwrap(), "image");
+    // Windows TEMP can use a short directory alias. The image itself need not exist.
     assert_eq!(
-        Path::new(saved["base_image"].as_str().unwrap()),
-        lab.dir.path().join("image")
+        fs::canonicalize(image.parent().unwrap()).unwrap(),
+        fs::canonicalize(&source).unwrap()
     );
+    assert!(!source.join("state").exists());
     assert!(!lab.dir.path().join("state").exists());
-    assert_eq!(fs::read(lab.dir.path().join("in.json")).unwrap(), before);
-    assert!(!lab.run(&["import", "in.json"]).status.success());
+    assert_eq!(fs::read(source.join("in.json")).unwrap(), before);
+    assert!(!lab.run(&["import", "config/in.json"]).status.success());
 }
 
 #[test]

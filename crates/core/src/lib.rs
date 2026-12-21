@@ -2,7 +2,11 @@
 //! A profile is data. Only an explicit lifecycle command may execute a runtime.
 mod catalog;
 mod compat;
+mod endpoint;
+mod hardware;
 mod lease;
+mod plan;
+pub use plan::{Kind, Plan};
 mod lifecycle;
 mod native;
 mod platform;

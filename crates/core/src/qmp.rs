@@ -1,4 +1,4 @@
-//! Private control channel for native disk profiles. Verify the peer on the
+//! Private control channel for local QEMU instances. Verify the peer on the
 //! connected stream before sending a command, including read-only captures.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -71,6 +71,7 @@ fn peer_pid(_: &Socket) -> Result<u32> {
 pub struct Qmp {
     socket: BufReader<Socket>,
     deadline: Instant,
+    sequence: u64,
 }
 
 fn frame<R: BufRead>(reader: &mut R, mut budget: impl FnMut(&R) -> Result<()>) -> Result<Value> {
@@ -91,24 +92,32 @@ fn frame<R: BufRead>(reader: &mut R, mut budget: impl FnMut(&R) -> Result<()>) -
 }
 
 impl Qmp {
-    pub fn connect(path: &Path, pid: u32, launch: &str) -> Result<Self> {
+    pub fn verified(
+        path: &Path,
+        pid: u32,
+        verify: impl FnOnce() -> Result<()>,
+        uuid: Option<&str>,
+    ) -> Result<Self> {
         let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
         socket.connect_timeout(&SockAddr::unix(path)?, Duration::from_millis(600))?;
         ensure!(peer_pid(&socket)? == pid, "QMP peer has changed");
+        verify()?;
         socket.set_write_timeout(Some(Duration::from_secs(1)))?;
         let mut qmp = Self {
             socket: BufReader::new(socket),
+            sequence: 0,
             deadline: Instant::now() + Duration::from_secs(3),
         };
         ensure!(qmp.read()?.get("QMP").is_some(), "Invalid QMP greeting");
         qmp.execute("qmp_capabilities", json!({}))?;
         let id = qmp.execute("query-uuid", json!({}))?;
-        ensure!(
-            id["UUID"]
-                .as_str()
-                .is_some_and(|v| v.eq_ignore_ascii_case(launch)),
-            "Different VM launch"
-        );
+        let actual = uuid::Uuid::parse_str(id["UUID"].as_str().context("Missing QMP UUID")?)?;
+        if let Some(expected) = uuid {
+            ensure!(
+                uuid::Uuid::parse_str(expected)? == actual,
+                "Different VM UUID"
+            );
+        }
         Ok(qmp)
     }
 
@@ -124,27 +133,49 @@ impl Qmp {
     }
 
     pub fn execute(&mut self, name: &str, args: Value) -> Result<Value> {
-        let request = json!({"execute":name,"arguments":args});
+        self.sequence += 1;
+        let request = json!({"execute":name,"arguments":args,"id":self.sequence});
         writeln!(self.socket.get_mut(), "{request}\r")?;
         loop {
-            let mut value = self.read()?;
-            if value.get("event").is_some() {
-                continue;
+            if let Some(result) = reply(self.read()?, self.sequence, name)? {
+                return Ok(result);
             }
-            if value.get("error").is_some() {
-                bail!("QMP command {name} was rejected");
-            }
-            return value
-                .get_mut("return")
-                .map(Value::take)
-                .context("Incomplete QMP reply");
         }
     }
+}
+
+fn reply(mut value: Value, id: u64, name: &str) -> Result<Option<Value>> {
+    if value["event"].is_string() {
+        return Ok(None);
+    }
+    ensure!(
+        value["id"].as_u64() == Some(id),
+        "Mismatched QMP reply to {name}"
+    );
+    if value.get("error").is_some() {
+        bail!("QMP command {name} was rejected")
+    }
+    Ok(Some(
+        value
+            .get_mut("return")
+            .map(Value::take)
+            .context("Incomplete QMP reply")?,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn events_do_not_satisfy_pending_requests() {
+        assert!(reply(json!({"event":"STOP"}), 2, "quit").unwrap().is_none());
+        assert!(reply(json!({"id":1,"return":true}), 2, "quit").is_err());
+        assert!(reply(json!({"id":2,"error":{}}), 2, "quit").is_err());
+        assert_eq!(
+            reply(json!({"id":2,"return":{}}), 2, "quit").unwrap(),
+            Some(json!({}))
+        );
+    }
     #[test]
     fn split_and_adjacent_frames() {
         let mut input = BufReader::with_capacity(

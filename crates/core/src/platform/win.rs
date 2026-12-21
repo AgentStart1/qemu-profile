@@ -64,6 +64,11 @@ pub fn job_flags() -> Result<u32> {
             return Err(io::Error::last_os_error().into());
         }
     }
+    // A CI runner can deliberately own a group of disposable VMs. In that
+    // case remain in the job, so the runner can enforce its own lifetime.
+    if std::env::var("QEMU_PROFILE_JOB_LIFETIME").as_deref() == Ok("inherit") {
+        return Ok(0);
+    }
     let flags = limits.LimitFlags;
     if flags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE == 0
         || flags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK != 0

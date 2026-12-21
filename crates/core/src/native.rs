@@ -34,7 +34,7 @@ fn record(p: &Profile) -> PathBuf {
     p.home.join("launch.json")
 }
 
-fn channel(p: &Profile, id: &str) -> Result<PathBuf> {
+pub(crate) fn channel(p: &Profile, id: &str) -> Result<PathBuf> {
     let uuid = Uuid::parse_str(id)?;
     let path = p
         .home
@@ -66,7 +66,15 @@ fn current(p: &Profile) -> Result<Option<Launch>> {
 }
 
 fn monitor(p: &Profile, r: &Launch) -> Result<Qmp> {
-    let q = Qmp::connect(&channel(p, &r.id)?, r.pid, &r.id)?;
+    let q = Qmp::verified(
+        &channel(p, &r.id)?,
+        r.pid,
+        || {
+            ensure!(birth(r.pid)? == Some(r.created), "QEMU process changed");
+            Ok(())
+        },
+        Some(&r.id),
+    )?;
     ensure!(birth(r.pid)? == Some(r.created), "QEMU process changed");
     Ok(q)
 }
@@ -131,60 +139,20 @@ fn disk(p: &Profile, d: &Value) -> Result<PathBuf> {
     Ok(disk)
 }
 
-fn escaped(path: &Path) -> Result<String> {
-    Ok(path
-        .to_str()
-        .context("Expected UTF-8 path")?
-        .replace(',', ",,"))
-}
-
 pub fn start(p: &Profile, d: &Value) -> Result<()> {
     ensure!(status(p)?.state == Phase::Stopped, "Guest is not stopped");
     let id = Uuid::new_v4().to_string();
     let socket = channel(p, &id)?;
     private_dir(&p.home)?;
     private_dir(socket.parent().context("No socket directory")?)?;
-    let mut cmd = command("qemu-system-x86_64");
-    cmd.args([
-        "-S",
-        "-uuid",
-        &id,
-        "-name",
-        &p.name,
-        "-accel",
-        p.accelerator.as_deref().context("No accelerator")?,
-        "-smp",
-        &p.cpus.to_string(),
-        "-m",
-        &p.memory.to_string(),
-        "-display",
-        "none",
-        "-monitor",
-        "none",
-        "-serial",
-        "none",
-        "-nic",
-        "user,model=e1000",
-        "-qmp",
-        &format!("unix:{},server=on,wait=off", escaped(&socket)?),
-    ]);
+    let plan = crate::Plan::disk(p, d, &id, socket.clone())?;
+    plan.preflight()?;
     if let Some(iso) = d["installer_iso"].as_str() {
-        ensure!(Path::new(iso).is_file(), "Boot ISO unavailable");
-        cmd.args([
-            "-drive",
-            &format!(
-                "file={},media=cdrom,format=raw,readonly=on",
-                escaped(Path::new(iso))?
-            ),
-            "-boot",
-            "order=c,once=d",
-        ]);
+        crate::platform::plain(Path::new(iso)).context("Boot ISO unavailable")?;
     }
-    let image = disk(p, d)?;
-    cmd.args([
-        "-drive",
-        &format!("file={},format=qcow2,if=ide", escaped(&image)?),
-    ]);
+    disk(p, d)?;
+    let mut cmd = command(&plan.executable);
+    cmd.args(plan.args);
     let log = File::options()
         .append(true)
         .create(true)
@@ -272,15 +240,16 @@ pub fn screenshot(p: &Profile, expected: Option<&str>) -> Result<Vec<u8>> {
         "Launch changed during capture"
     );
     let mut q = monitor(p, &r)?;
+    capture(&mut q, p, r.pid, r.created)
+}
+
+pub(crate) fn capture(q: &mut Qmp, p: &Profile, pid: u32, created: u64) -> Result<Vec<u8>> {
     let dir = tempfile::Builder::new()
         .prefix("screen-")
         .tempdir_in(&p.home)?;
     let image = dir.path().join("frame.png");
     q.execute("screendump", json!({"filename":image,"format":"png"}))?;
-    ensure!(
-        birth(r.pid)? == Some(r.created),
-        "Guest exited during capture"
-    );
+    ensure!(birth(pid)? == Some(created), "Guest exited during capture");
     let info = image.symlink_metadata()?;
     ensure!(
         info.is_file() && info.len() <= 8 * 1024 * 1024,

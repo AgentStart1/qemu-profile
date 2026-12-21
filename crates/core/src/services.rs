@@ -48,17 +48,36 @@ pub fn banner(port: u16) -> Service {
     let Ok(mut socket) = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), PROBE) else {
         return Service::Unreachable;
     };
-    if socket.set_read_timeout(Some(PROBE)).is_err() {
-        return Service::Unknown;
-    }
-    let mut data = [0; 256];
-    match socket.read(&mut data) {
-        Ok(n) if data[..n].starts_with(b"SSH-2.0-") || data[..n].starts_with(b"SSH-1.99-") => {
-            Service::Protocol
+    // A banner can span several TCP segments. Bound total wall time and bytes.
+    let end = Instant::now() + PROBE;
+    let mut data = [0; 255];
+    let mut n = 0;
+    while n < data.len() {
+        let Some(left) = end.checked_duration_since(Instant::now()) else {
+            return Service::Tcp;
+        };
+        if socket.set_read_timeout(Some(left)).is_err() {
+            return Service::Unknown;
         }
-        Ok(n) if n > 0 => Service::Unhealthy,
-        _ => Service::Tcp,
+        match socket.read(&mut data[n..]) {
+            Ok(0) => return Service::Unhealthy,
+            Ok(read) => n += read,
+            Err(_) => return Service::Tcp,
+        }
+        if let Some(newline) = data[..n].iter().position(|b| *b == b'\n') {
+            let line = &data[..newline];
+            return if line
+                .strip_prefix(b"SSH-2.0-")
+                .or_else(|| line.strip_prefix(b"SSH-1.99-"))
+                .is_some_and(|software| software.first().is_some_and(u8::is_ascii_graphic))
+            {
+                Service::Protocol
+            } else {
+                Service::Unhealthy
+            };
+        }
     }
+    Service::Unhealthy
 }
 
 fn runtime() -> Result<Runtime> {
@@ -409,6 +428,24 @@ mod tests {
             let _ = stream.write_all(reply.as_bytes());
         });
         port
+    }
+    #[test]
+    fn fragmented_ssh_identification_needs_a_complete_banner() {
+        let listener = TcpListener::bind((HOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sender = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.write_all(b"SSH-2.").unwrap();
+            std::thread::sleep(Duration::from_millis(25));
+            stream.write_all(b"0-test\r\n").unwrap();
+        });
+        assert_eq!(banner(port), Service::Protocol);
+        sender.join().unwrap();
+        assert_eq!(banner(server("SSH-2.0-\r\n".into())), Service::Unhealthy);
+        assert_eq!(
+            banner(server("SSH-2.0-truncated".into())),
+            Service::Unhealthy
+        );
     }
     #[test]
     fn protocols_are_not_interchangeable() {

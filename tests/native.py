@@ -57,6 +57,8 @@ def tools(root):
         # Only native runtime dependencies and firmware, never the rest of PATH.
         shutil.copy2(source, dest)
         for dep in source.parent.glob('*.dll'):
+            if dep.name.lower().startswith(('msys-', 'cygwin', 'python')):
+                continue
             if not (dest / dep.name).exists():
                 shutil.copy2(dep, dest)
         for subdir in ('share/qemu', 'share/qemu/firmware', 'share', 'pc-bios', 'qemu'):
@@ -481,6 +483,7 @@ def verify(binary, root, env, shutdown_timeout=False):
                     assert launcher.poll() is None
                     time.sleep(.05)
                 assert status()['state'] == 'booting'
+                assert status()['sshStatus'] == 'starting' and status()['serviceStatus'] == 'disabled'
                 interrupted = status()['launch']
                 denied('start', vm_id)
                 denied('stop', vm_id, '--force')

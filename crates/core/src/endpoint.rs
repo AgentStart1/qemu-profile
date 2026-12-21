@@ -25,10 +25,10 @@ pub fn path(home: &Path, launch: &str) -> Result<PathBuf> {
 pub fn reserved(socket: &Path) -> Result<PathBuf> {
     let dir = socket.parent().context("Missing launch directory")?;
     let root = dir.parent().context("Missing monitor root")?;
-    let name = if root.ends_with(".qmp") {
-        ".qpf"
-    } else {
-        "qpf"
+    let name = match root.file_name().and_then(|s| s.to_str()) {
+        Some(".qmp") => ".qpf",
+        Some("qmp") => "qpf",
+        _ => bail!("Invalid primary QMP directory"),
     };
     Ok(root
         .with_file_name(name)

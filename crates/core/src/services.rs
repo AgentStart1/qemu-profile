@@ -247,23 +247,27 @@ impl Ssh {
 
     pub fn authenticated(&self, appium: bool, limit: Duration) -> Result<Service> {
         runtime()?.block_on(async {
-            timeout(limit, async {
-                let session = self.connect().await?;
-                if !appium {
-                    return Ok(Service::Disabled);
-                }
-                let Ok(channel) = session.channel_open_direct_tcpip(HOST, 4723, HOST, 0).await
-                else {
-                    return Ok(Service::Unreachable);
-                };
-                if http(channel.into_stream(), false).await.is_ok() {
-                    Ok(Service::Ready)
-                } else {
-                    Ok(Service::Unhealthy)
-                }
-            })
-            .await
-            .context("Authenticated health check timed out")?
+            use tokio::time::{Instant, timeout_at};
+            let deadline = Instant::now() + limit;
+            let session = timeout_at(deadline, self.connect())
+                .await
+                .context("SSH authentication timed out")??;
+            if !appium {
+                return Ok(Service::Disabled);
+            }
+            // The SSH result is already known. A stalled Appium endpoint must
+            // not turn it back into an SSH connection error.
+            let channel = session.channel_open_direct_tcpip(HOST, 4723, HOST, 0);
+            let Ok(Ok(channel)) = timeout_at(deadline, channel).await else {
+                return Ok(Service::Unreachable);
+            };
+            Ok(
+                match timeout_at(deadline, http(channel.into_stream(), false)).await {
+                    Ok(Ok(())) => Service::Ready,
+                    Ok(Err(_)) => Service::Unhealthy,
+                    Err(_) => Service::Tcp,
+                },
+            )
         })
     }
 

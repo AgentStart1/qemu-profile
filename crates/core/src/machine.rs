@@ -329,6 +329,13 @@ pub fn occupation(h: &Path, live: &mut Live) -> Result<()> {
     Ok(())
 }
 
+fn starting_services(live: &mut Live) {
+    live.ssh_status = Some(Service::Starting);
+    if live.service_status != Some(Service::Disabled) {
+        live.service_status = Some(Service::Starting);
+    }
+}
+
 pub fn status(p: &Profile) -> Result<Live> {
     let h = &p.home;
     let mut live = Live::new(Phase::Stopped);
@@ -341,6 +348,7 @@ pub fn status(p: &Profile) -> Result<Live> {
     });
     let Some(r) = Record::read(h)? else {
         if live.launcher_owner == Some(OwnerState::Active) {
+            starting_services(&mut live);
             live.state = if lease::exists(&h.join("installation.json"))? {
                 Phase::Starting
             } else {
@@ -396,6 +404,9 @@ pub fn status(p: &Profile) -> Result<Live> {
         Phase::Ready | Phase::Booting if !active => Phase::Paused,
         phase => phase,
     };
+    if live.state == Phase::Booting {
+        starting_services(&mut live);
+    }
     if live.state == Phase::Ready {
         let ssh = if platform::listeners(r.pid).is_ok_and(|ports| ports.contains(&r.ssh_port)) {
             services::banner(r.ssh_port)

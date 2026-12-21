@@ -13,6 +13,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -89,6 +90,39 @@ def compare_variants(root, run, profile):
     print('PASS: Windows UEFI, USB, virtio and headless Ubuntu KVM plan parity')
 
 
+def contend(cli, env, root, run, legacy_first):
+    """Attempt a real second launch while the other runtime holds admission."""
+    hold = root / 'vm' / 'test-hold'
+    hold.touch()
+    legacy = [cli, 'guest', 'run', 'work.json']
+    rust = [cli, 'start', 'work', '--json']
+    first, second = (legacy, rust) if legacy_first else (rust, legacy)
+    with subprocess.Popen(first, cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                live = json.loads(run('status', 'work'))
+                if live['state'] == 'booting' and live['qmpReady']:
+                    break
+                assert proc.poll() is None and time.monotonic() < deadline, live['state']
+                time.sleep(.1)
+            assert live['occupancy'] == 'leased'
+            denial = subprocess.run(second, cwd=root, env=env, capture_output=True, timeout=10)
+            assert denial.returncode == 1, denial.stderr
+            if legacy_first:
+                assert json.loads(denial.stderr)['code'] == 'operation_in_progress', denial.stderr
+            else:
+                assert b'Guest lease in use: session.lock' in denial.stderr, denial.stderr
+        finally:
+            hold.unlink()
+            _, errors = proc.communicate(timeout=30)
+    assert proc.returncode == 0, errors
+    ready = json.loads(run('status', 'work'))
+    assert ready['state'] == 'ready' and ready['launch'] == live['launch'] and ready['pid'] == live['pid']
+    run('stop', 'work', '--force', '--if-launch', ready['launch'])
+    print('PASS: duplicate launch excluded during', 'Python' if legacy_first else 'Rust', 'acceptance')
+
+
 def test(binary):
     cli = binary / ('qemu-profile.exe' if os.name == 'nt' else 'qemu-profile')
     with tempfile.TemporaryDirectory(prefix='qc-') as directory:
@@ -112,7 +146,9 @@ def test(binary):
             'name': 'work', 'state_dir': 'vm', 'os': 'ubuntu', 'graphical': True,
             'access_key': 'unused', 'base_image': 'unused', 'media_sha256': '0'*64,
             'memory': 512, 'cpus': 1, 'timeout': 20, 'ssh_port': ssh_port, 'qmp_port': qmp_port,
-            'qemu_args': ['-accel', 'tcg'], 'acceptance': [sys.executable, '-c', 'pass'],
+            'qemu_args': ['-accel', 'tcg'],
+            'acceptance': [sys.executable, '-c', 'import os, sys; sys.exit(os.path.exists(sys.argv[1]))',
+                           '{state}/test-hold'],
         }
         receipt = dict(os='ubuntu', arch='x86_64', graphical=True, media_sha256='0'*64,
                        ssh_user='developer', appium_sha256=None)
@@ -137,7 +173,9 @@ def test(binary):
             run('guest', 'stop', 'work.json', '--force', '--wait', '--if-launch', current['launch'])
             assert json.loads(run('status', 'work'))['state'] == 'stopped'
             print('PASS: plan parity, TCG, legacy registration and stop, screenshots and MCP')
+            contend(cli, env, root, run, legacy_first=False)
             if os.name == 'posix':
+                contend(cli, env, root, run, legacy_first=True)
                 # The old Windows launcher rejects kill-on-close CI jobs.
                 old = json.loads(run('guest', 'run', 'work.json').splitlines()[-1])['launch']
                 live = json.loads(run('status', 'work'))

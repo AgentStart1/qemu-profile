@@ -26,7 +26,6 @@ jobs:
         with:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: runner.os == 'Linux'
         with:
           enable-cache: true
           cache-dependency-glob: |
@@ -62,7 +61,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - name: Exercise independent TCG guests
-        if: runner.os == 'Linux'
+        env:
+          QEMU_PROFILE_JOB_LIFETIME: inherit
         run: cargo test --locked --test catalog -- --ignored
       - name: Remove host paths from release diagnostics
         shell: python {0}
@@ -87,7 +87,8 @@ jobs:
             /usr/bin/python3 tests/linux_desktop.py --archive artifacts
           '
       - name: Verify launcher compatibility and stdio transport
-        if: runner.os == 'Linux'
+        env:
+          QEMU_PROFILE_JOB_LIFETIME: inherit
         run: uv run --script tests/compatibility.py --bin target/release
       - uses: actions/upload-artifact@v7
         with:

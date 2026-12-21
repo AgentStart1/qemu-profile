@@ -47,7 +47,7 @@
 | 环境 | 已通过 | 验证边界 |
 | --- | --- | --- |
 | Windows x86_64 | 原生 MSVC 构建和严格 Clippy。系统 QEMU 11.1.2 TCG 并发、截图、强退、超时与异常恢复。WebView2 实际窗口、文件选择、全屏、保存和退出存活 | 父测试作业显式继承，验证了窗口和命令退出后的进程存活。外层作业结束后的行为取决于其关闭策略 |
-| Linux x86_64 | 在 Windows 上用 Zig 交叉构建，针对 Linux 目标运行严格 Clippy。临时 Ubuntu 24.04 中运行核心测试和 QEMU 8.2 TCG，覆盖挂起事件循环后的 pidfd 强退。GTK/WebKitGTK 窗口通过独立 Xvfb 和 AT-SPI 操作 | 使用发行版预编译运行库。未验证物理 KVM 或 GPU 加速 |
+| Linux x86_64 | 在 Windows 上用 Zig 交叉构建，针对 Linux 目标运行严格 Clippy。临时 Ubuntu 24.04 中运行核心测试、解压包 CLI 集成测试和 QEMU 8.2 TCG，覆盖挂起事件循环后的 pidfd 强退。GTK/WebKitGTK 窗口通过独立 Xvfb 和 AT-SPI 操作 | 使用发行版预编译运行库。未验证物理 KVM 或 GPU 加速 |
 | 完整 Ubuntu 24.04 客户机 | Windows WHPX 和 Linux TCG 均从只读模板独立克隆，验证 cloud-init 身份、SSH、错误密钥拒绝、正常重启、过期控制请求、截图及关机。Linux 实际桌面关闭后，同一实例仍通过 SSH 核验 | 只用明确指定的干净镜像副本，未验证完整镜像下载及安装编排 |
 | 完整 Windows Server 2025 客户机 | Windows WHPX 上用模板专用的外部 Rust 适配器完成原生克隆，验证首次验收、截图、SSH、Appium、重启、旧代次拒绝和正常关机。另用原 Python 适配器创建的独立实例检查日常原生管理 | 专用适配器是本地验证资源，未随包分发。客户机 PowerShell 与 Appium 的运行依赖仍在客户机内 |
-| 兼容与无解释器 | 两端运行旧回归、参数对照及隔离 TCG 测试。应用复制到空目录，PATH 只含 QEMU、镜像工具和运行库。Windows 和 Linux 都验证了 GUI 关闭后的存活 | Python、uv、ssh-keygen、Playwright、AT-SPI 等用于驱动测试。未运行真实 Alpine Docker、macOS、VirGL 或无人值守安装。GitHub 托管工作流尚待远端执行 |
+| 兼容与无解释器 | 两端运行旧回归、参数对照及隔离 TCG 测试。Rust 启动验收中旧启动器被拒绝，Linux 也验证了相反顺序。只有原生进程记录、缺失运行记录时保留现场。应用复制到空目录，PATH 只含 QEMU、镜像工具和运行库。Windows 和 Linux 都验证了 GUI 关闭后的存活 | Python、uv、ssh-keygen、Playwright、AT-SPI 等用于驱动测试。未运行真实 Alpine Docker、macOS、VirGL 或无人值守安装。GitHub 托管工作流尚待远端执行 |

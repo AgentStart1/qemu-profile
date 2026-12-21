@@ -88,6 +88,15 @@ impl Catalog {
         {
             return crate::work::execute(self, p, &doc.data, request);
         }
+        let _disk_guards = if p.engine == Engine::Disk {
+            if request.action == Action::Start {
+                crate::private_dir(&p.home)?;
+            }
+            ensure!(p.home.is_dir(), "No disk instance");
+            Some(native::guard(p)?)
+        } else {
+            None
+        };
         if request.action == Action::Recover {
             ensure!(
                 p.engine == Engine::Disk,

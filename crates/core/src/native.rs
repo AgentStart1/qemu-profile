@@ -2,9 +2,9 @@
 //! A launch is published while the CPU is paused, before the first instruction.
 use crate::{
     catalog::{Live, Phase},
-    command,
-    platform::birth,
-    private_dir,
+    command, endpoint,
+    lease::{self, Guards},
+    platform::{self, birth},
     profile::Profile,
     publish,
     qmp::Qmp,
@@ -22,12 +22,16 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 struct Launch {
     id: String,
     pid: u32,
     created: u64,
     shutting_down: bool,
+    // v0.1 records use a shared socket directory and lack this location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    location: Option<String>,
 }
 
 fn record(p: &Profile) -> PathBuf {
@@ -35,102 +39,153 @@ fn record(p: &Profile) -> PathBuf {
 }
 
 pub(crate) fn channel(p: &Profile, id: &str) -> Result<PathBuf> {
-    let uuid = Uuid::parse_str(id)?;
-    let path = p
-        .home
-        .parent()
-        .context("Missing storage root")?
-        .join(".qmp")
-        .join(format!("{:032x}", uuid.as_u128()));
-    ensure!(
-        path.as_os_str().len() < 108,
-        "Use a shorter QEMU_PROFILE_HOME for local QMP"
-    );
-    Ok(path)
+    endpoint::path(&p.home, &Uuid::parse_str(id)?.simple().to_string())
 }
 
-fn current(p: &Profile) -> Result<Option<Launch>> {
-    let path = record(p);
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    let launch: Launch = serde_json::from_str(&read_text(&path)?)?;
+pub fn guard(p: &Profile) -> Result<Guards> {
     ensure!(
-        launch.pid > 0 && launch.created > 0,
-        "Invalid launch record"
+        !lease::exists(&p.home.join(crate::machine::RUNNING))?,
+        "Unexpected work guest record in disk directory"
     );
-    if birth(launch.pid)? != Some(launch.created) {
-        return Ok(None);
-    }
-    Ok(Some(launch))
+    let guards = Guards::acquire(&p.home)?;
+    guards.idle(&p.home)?;
+    Ok(guards)
 }
 
-fn monitor(p: &Profile, r: &Launch) -> Result<Qmp> {
-    let q = Qmp::verified(
-        &channel(p, &r.id)?,
-        r.pid,
-        || {
-            ensure!(birth(r.pid)? == Some(r.created), "QEMU process changed");
-            Ok(())
-        },
-        Some(&r.id),
-    )?;
-    ensure!(birth(r.pid)? == Some(r.created), "QEMU process changed");
-    Ok(q)
+impl Launch {
+    fn socket(&self, p: &Profile) -> Result<PathBuf> {
+        if self.location.is_some() {
+            return channel(p, &self.id);
+        }
+        Ok(p.home
+            .parent()
+            .context("Missing storage root")?
+            .join(".qmp")
+            .join(Uuid::parse_str(&self.id)?.simple().to_string()))
+    }
+    fn read(p: &Profile) -> Result<Option<Self>> {
+        if !lease::exists(&record(p))? {
+            return Ok(None);
+        }
+        let launch: Self = lease::read(&record(p))?;
+        ensure!(
+            launch.pid > 0
+                && launch.created > 0
+                && Uuid::parse_str(&launch.id)?.to_string() == launch.id,
+            "Invalid launch record"
+        );
+        if let Some(loc) = &launch.location {
+            ensure!(
+                loc == &lease::location(&p.home)?,
+                "Foreign disk launch record"
+            );
+        }
+        Ok(Some(launch))
+    }
+    fn require(&self, p: &Profile) -> Result<()> {
+        ensure!(
+            Self::read(p)?.as_ref() == Some(self) && birth(self.pid)? == Some(self.created),
+            "QEMU process or generation changed"
+        );
+        Ok(())
+    }
+    fn monitor(&self, p: &Profile) -> Result<Qmp> {
+        let path = self.socket(p)?;
+        if self.location.is_some() {
+            endpoint::check(&path)?;
+        }
+        let q = Qmp::verified(&path, self.pid, || self.require(p), Some(&self.id))?;
+        self.require(p)?;
+        Ok(q)
+    }
+    fn remove(&self, p: &Profile) -> Result<()> {
+        ensure!(
+            Self::read(p)?.as_ref() == Some(self) && birth(self.pid)? != Some(self.created),
+            "Cannot confirm this launch exited"
+        );
+        let pending = p.home.join("starting");
+        if lease::exists(&pending)? {
+            platform::plain(&pending)?;
+            ensure!(read_text(&pending)? == self.id, "Unexpected launch marker");
+        }
+        if self.location.is_some() {
+            endpoint::remove(&p.home, &Uuid::parse_str(&self.id)?.simple().to_string())?;
+        } else {
+            endpoint::remove_socket(&self.socket(p)?)?;
+        }
+        if lease::exists(&pending)? {
+            fs::remove_file(pending)?;
+        }
+        ensure!(
+            Self::read(p)?.as_ref() == Some(self),
+            "Launch changed during cleanup"
+        );
+        Ok(fs::remove_file(record(p))?)
+    }
 }
 
 pub fn status(p: &Profile) -> Result<Live> {
-    let Some(r) = current(p)? else {
-        return Ok(Live::new(if p.home.join("starting").try_exists()? {
-            Phase::RecoveryRequired
-        } else {
-            Phase::Stopped
-        }));
+    ensure!(
+        !lease::exists(&p.home.join(crate::machine::RUNNING))?,
+        "Conflicting work guest record"
+    );
+    let mut live = Live::new(Phase::Stopped);
+    crate::machine::occupation(&p.home, &mut live)?;
+    let pending = lease::exists(&p.home.join("starting"))?;
+    let Some(r) = Launch::read(p)? else {
+        if pending {
+            live.state = Phase::RecoveryRequired;
+        }
+        return Ok(live);
     };
-    let state = if r.shutting_down {
+    live.launch = Some(r.id.clone());
+    if birth(r.pid)? != Some(r.created) {
+        if !r.shutting_down || pending {
+            live.state = Phase::RecoveryRequired;
+        }
+        live.detail = Some("Exited disk instance. Recover to release retained records".into());
+        return Ok(live);
+    }
+    live.pid = Some(r.pid);
+    live.state = if r.shutting_down {
         Phase::Stopping
     } else {
-        let reply = monitor(p, &r)?.execute("query-status", json!({}))?;
-        if reply["running"].as_bool().context("Missing QEMU state")? {
-            Phase::Running
-        } else {
-            Phase::Paused
+        match r
+            .monitor(p)
+            .and_then(|mut q| q.execute("query-status", json!({})))
+        {
+            Ok(reply) => {
+                live.qmp_ready = Some(true);
+                if reply["running"].as_bool().context("Missing QEMU state")? {
+                    Phase::Running
+                } else {
+                    Phase::Paused
+                }
+            }
+            Err(error) => {
+                live.qmp_ready = Some(false);
+                live.detail = Some(format!("QMP unavailable · {error}"));
+                Phase::Unknown
+            }
         }
     };
-    let mut live = Live::new(state);
-    live.pid = Some(r.pid);
-    live.launch = Some(r.id);
     Ok(live)
 }
 
 pub fn recover(p: &Profile, d: &Value, expected: Option<&str>) -> Result<()> {
-    let path = record(p);
-    let pending = p.home.join("starting");
-    if !crate::lease::exists(&path)? {
+    let Some(r) = Launch::read(p)? else {
         ensure!(
-            expected.is_none() && !crate::lease::exists(&pending)?,
+            expected.is_none() && !lease::exists(&p.home.join("starting"))?,
             "Unconfirmed launch. Preserve the starting marker for inspection"
         );
         return Ok(());
-    }
-    let r: Launch = crate::lease::read(&path)?;
+    };
     ensure!(
-        r.pid > 0
-            && r.created > 0
-            && expected.is_none_or(|id| id == r.id)
-            && birth(r.pid)? != Some(r.created),
+        expected.is_none_or(|id| id == r.id) && birth(r.pid)? != Some(r.created),
         "Guest is active or launch changed"
     );
-    if crate::lease::exists(&pending)? {
-        ensure!(read_text(&pending)? == r.id, "Unconfirmed launch marker");
-    }
     crate::storage::generic(p, d, false)?;
-    crate::endpoint::remove_socket(&channel(p, &r.id)?)?;
-    if crate::lease::exists(&pending)? {
-        fs::remove_file(pending)?;
-    }
-    fs::remove_file(path)?;
-    Ok(())
+    r.remove(p)
 }
 
 pub fn start(p: &Profile, d: &Value) -> Result<String> {
@@ -138,8 +193,6 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
     recover(p, d, None)?;
     let id = Uuid::new_v4().to_string();
     let socket = channel(p, &id)?;
-    private_dir(&p.home)?;
-    private_dir(socket.parent().context("No socket directory")?)?;
     let plan = crate::Plan::disk(p, d, &id, socket.clone())?;
     plan.preflight()?;
     if let Some(iso) = d["installer_iso"].as_str() {
@@ -157,21 +210,30 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
         .stderr(log);
     crate::platform::detach(&mut cmd)?;
     let pending = p.home.join("starting");
-    publish(&pending, id.as_bytes(), false)?;
+    let simple = Uuid::parse_str(&id)?.simple().to_string();
+    let location = lease::location(&p.home)?;
+    endpoint::create(&socket)?;
+    if let Err(e) = publish(&pending, id.as_bytes(), false) {
+        endpoint::remove(&p.home, &simple)?;
+        return Err(e);
+    }
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
+            endpoint::remove(&p.home, &simple)?;
             fs::remove_file(pending)?;
             return Err(error).context("Cannot launch qemu-system-x86_64");
         }
     };
     let result = (|| -> Result<String> {
         let r = Launch {
-            id,
+            id: id.clone(),
+            location: Some(location),
             pid: child.id(),
             created: birth(child.id())?.context("QEMU exited. See qemu.log")?,
             shutting_down: false,
         };
+        lease::write(&record(p), &r, false)?;
         let end = Instant::now() + Duration::from_secs(12);
         loop {
             ensure!(
@@ -184,10 +246,15 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
             }
             thread::sleep(Duration::from_millis(35));
         }
-        let mut q = monitor(p, &r)?;
-        publish(&record(p), &serde_json::to_vec(&r)?, true)?;
-        fs::remove_file(&pending)?;
+        let mut q = r.monitor(p)?;
+        ensure!(
+            q.execute("query-status", json!({}))?["running"] == false,
+            "Guest ran before launch publication"
+        );
+        lease::scope(&p.home)?;
+        r.require(p)?;
         q.execute("cont", json!({}))?;
+        fs::remove_file(&pending)?;
         Ok(r.id)
     })();
     if result.is_err() {
@@ -196,8 +263,16 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
             child.kill()?;
             child.wait()?;
         }
-        if pending.try_exists()? {
-            fs::remove_file(&pending)?;
+        if let Some(r) = Launch::read(p)? {
+            ensure!(
+                r.id == id && r.pid == child.id(),
+                "Launch changed during rollback"
+            );
+            r.remove(p)?;
+        } else {
+            endpoint::remove(&p.home, &simple)?;
+            ensure!(read_text(&pending)? == id, "Launch marker changed");
+            fs::remove_file(pending)?;
         }
     }
     #[cfg(unix)]
@@ -210,12 +285,15 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
 }
 
 pub fn stop(p: &Profile, expected: &str, force: bool, wait: bool) -> Result<()> {
-    let mut r = current(p)?.context("No running VM")?;
+    let mut r = Launch::read(p)?.context("No running VM")?;
     ensure!(r.id == expected, "Launch changed before shutdown");
-    let mut q = monitor(p, &r)?;
-    q.execute(if force { "quit" } else { "system_powerdown" }, json!({}))?;
+    let mut q = r.monitor(p)?;
+    lease::scope(&p.home)?;
+    r.require(p)?;
     r.shutting_down = true;
-    publish(&record(p), &serde_json::to_vec(&r)?, true)?;
+    lease::write(&record(p), &r, true)?;
+    q.execute(if force { "quit" } else { "system_powerdown" }, json!({}))?;
+    drop(q);
     if wait || force {
         let end = Instant::now() + Duration::from_secs(if force { 10 } else { 60 });
         while birth(r.pid)? == Some(r.created) {
@@ -224,18 +302,21 @@ pub fn stop(p: &Profile, expected: &str, force: bool, wait: bool) -> Result<()> 
             }
             thread::sleep(Duration::from_millis(100));
         }
+        r.remove(p)?;
     }
     Ok(())
 }
 
 pub fn screenshot(p: &Profile, expected: Option<&str>) -> Result<Vec<u8>> {
-    let r = current(p)?.context("Guest stopped")?;
+    let r = Launch::read(p)?.context("Guest stopped")?;
     ensure!(
         expected.is_none_or(|id| id == r.id),
         "Launch changed during capture"
     );
-    let mut q = monitor(p, &r)?;
-    capture(&mut q, p, r.pid, r.created)
+    let mut q = r.monitor(p)?;
+    let data = capture(&mut q, p, r.pid, r.created)?;
+    r.require(p)?;
+    Ok(data)
 }
 
 pub(crate) fn capture(q: &mut Qmp, p: &Profile, pid: u32, created: u64) -> Result<Vec<u8>> {

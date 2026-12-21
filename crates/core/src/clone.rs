@@ -58,6 +58,8 @@ impl Catalog {
             revision.is_none_or(|r| doc.revision.as_deref() == Some(r)),
             "Source profile changed"
         );
+        ensure!(p.home.is_dir(), "No source disk");
+        let _leases = native::guard(p)?;
         ensure!(
             native::status(p)?.state == Phase::Stopped,
             "Stop the source before cloning"

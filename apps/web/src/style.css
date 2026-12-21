@@ -134,6 +134,7 @@ aside {
   padding: 0 15px;
 }
 .brand {
+  white-space: nowrap;
   height: 84px;
   font-size: 18px;
   letter-spacing: -0.55px;

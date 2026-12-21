@@ -4,6 +4,7 @@ mod catalog;
 mod compat;
 mod endpoint;
 mod hardware;
+mod installation;
 mod lease;
 mod plan;
 pub use plan::{Kind, Plan};
@@ -12,6 +13,7 @@ mod native;
 mod platform;
 mod profile;
 mod qmp;
+mod storage;
 
 pub use catalog::{Catalog, Dashboard, Live, Machine, Phase};
 pub use lifecycle::{Action, Request};

@@ -103,42 +103,6 @@ pub fn status(p: &Profile) -> Result<Live> {
     Ok(live)
 }
 
-fn disk(p: &Profile, d: &Value) -> Result<PathBuf> {
-    let disk = p.home.join("disk.qcow2");
-    if disk.try_exists()? {
-        ensure!(disk.symlink_metadata()?.is_file(), "Invalid instance disk");
-        return Ok(disk);
-    }
-    let mut cmd = command("qemu-img");
-    cmd.args(["create", "-q", "-f", "qcow2"]);
-    let temp = tempfile::Builder::new()
-        .prefix("disk-")
-        .tempfile_in(&p.home)?
-        .into_temp_path();
-    if let Some(base) = d["disk_image"].as_str() {
-        ensure!(Path::new(base).is_file(), "Backing image unavailable");
-        cmd.args([
-            "-F",
-            d["format"].as_str().context("Missing disk format")?,
-            "-b",
-            base,
-        ])
-        .arg(&temp);
-    } else {
-        cmd.arg(&temp)
-            .arg(p.disk_size.as_ref().context("Missing disk size")?);
-    }
-    ensure!(
-        cmd.output()
-            .context("qemu-img unavailable")?
-            .status
-            .success(),
-        "Could not create the overlay. Check the image format and available disk space"
-    );
-    temp.persist_noclobber(&disk)?;
-    Ok(disk)
-}
-
 pub fn start(p: &Profile, d: &Value) -> Result<()> {
     ensure!(status(p)?.state == Phase::Stopped, "Guest is not stopped");
     let id = Uuid::new_v4().to_string();
@@ -150,7 +114,7 @@ pub fn start(p: &Profile, d: &Value) -> Result<()> {
     if let Some(iso) = d["installer_iso"].as_str() {
         crate::platform::plain(Path::new(iso)).context("Boot ISO unavailable")?;
     }
-    disk(p, d)?;
+    crate::storage::generic(p, d, true)?;
     let mut cmd = command(&plan.executable);
     cmd.args(plan.args);
     let log = File::options()

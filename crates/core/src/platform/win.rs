@@ -126,14 +126,38 @@ pub fn file_info(path: &Path) -> Result<FileInfo> {
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(io::Error::last_os_error().into());
     }
-    let inode = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+    let mut id = FILE_ID_INFO::default();
+    // CPython 3.12 uses FILE_ID_INFO, including the full 64-bit volume serial.
+    // SAFETY: file remains open and id is a full output buffer.
+    let (volume, inode) = if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileIdInfo,
+            (&raw mut id).cast(),
+            size_of_val(&id) as u32,
+        )
+    } != 0
+    {
+        (
+            id.VolumeSerialNumber,
+            u64::try_from(u128::from_le_bytes(id.FileId.Identifier))?,
+        )
+    } else {
+        (
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        )
+    };
     let ns = meta
         .last_write_time()
         .checked_sub(116444736000000000)
         .and_then(|x| x.checked_mul(100))
         .ok_or_else(|| anyhow::anyhow!("Invalid disk timestamp"))?;
     Ok(FileInfo {
-        fingerprint: [info.dwVolumeSerialNumber.into(), inode, meta.len(), ns],
+        fingerprint: [volume, inode, meta.len(), ns],
         links: info.nNumberOfLinks.into(),
     })
 }

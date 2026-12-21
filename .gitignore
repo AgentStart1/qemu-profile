@@ -1,0 +1,12 @@
+/target/
+node_modules/
+dist/
+*.tsbuildinfo
+**/__pycache__/
+*.pyc
+.venv/
+*.log
+/apps/desktop/gen/
+/artifacts/
+playwright-report/
+test-results/

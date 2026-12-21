@@ -17,15 +17,32 @@ SOURCES = [
 ]
 
 
+def verify_binary(file):
+    """A stripped Rust program can still embed absolute panic locations."""
+    home = Path.home()
+    roots = {str(home), home.as_posix()}
+    if home != Path(home.anchor):
+        content = file.read_bytes().lower()
+        for root in roots:
+            for slash in ('/', chr(92)):
+                for encoding in ('utf8', 'utf-16-le'):
+                    if (root + slash).encode(encoding).lower() in content:
+                        raise SystemExit(f'{file.name} includes a local home path. '
+                                         'Rebuild with --remap-path-prefix (see DEVELOPMENT.md).')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, default=ROOT / 'artifacts')
     args = parser.parse_args()
     extension = '.exe' if os.name == 'nt' else ''
     bins = [ROOT / 'target/release' / (name + extension) for name in ('qemu-profile', 'qemu-profile-gui')]
+    for file in bins:
+        verify_binary(file)
     version = subprocess.check_output([bins[0], '--version'], text=True).strip().split()[-1]
     for config in ('package.json', 'package-lock.json', 'apps/desktop/tauri.conf.json'):
-        if json.loads((ROOT / config).read_bytes())['version'] != version:
+        data = json.loads((ROOT / config).read_bytes())
+        if data['version'] != version or (config == 'package-lock.json' and data['packages']['']['version'] != version):
             raise SystemExit(f'Version mismatch: {config} and release CLI')
     cpu = platform.machine().lower().replace('amd64', 'x86_64')
     stem = f'qemu-profile-{version}-{platform.system().lower()}-{cpu}'
@@ -41,7 +58,9 @@ def main():
         with zipfile.ZipFile(pending, 'w', compression=zipfile.ZIP_DEFLATED) as package:
             for file, target in ([(p, Path(p.name)) for p in bins] + [(ROOT / p, p) for p in sources]):
                 if (target.suffix.lower() in {'.qcow2', '.raw', '.img', '.iso', '.vhdx', '.key', '.pem', '.pfx'}
-                        or target.name in {'.env', 'known_hosts', 'running.json', 'owner.json', 'installed.json'}):
+                        or target.name in {'.env', 'known_hosts', 'running.json', 'owner.json', 'installed.json',
+                                           'launch.json', 'native-launch.json', 'installation.json', 'disk-identity.json',
+                                           'disk-layer.json', 'dedicated.json', 'id_rsa', 'id_ed25519'}):
                     raise SystemExit(f'Unexpected private state in distribution: {target}')
                 if file.is_symlink() or not file.is_file() or not file.resolve().is_relative_to(ROOT):
                     raise SystemExit(f'Invalid package input: {target}')

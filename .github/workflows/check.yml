@@ -61,6 +61,19 @@ jobs:
       - run: npm run build
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - name: Exercise independent TCG guests
+        if: runner.os == 'Linux'
+        run: cargo test --locked --test catalog -- --ignored
+      - name: Remove host paths from release diagnostics
+        shell: python {0}
+        run: |
+          import os
+          from pathlib import Path
+          home = Path.home()
+          paths = dict.fromkeys((str(home), home.as_posix()))
+          flags = ' '.join(f'--remap-path-prefix={path}=/build' for path in paths)
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf8') as env:
+              print(f'RUSTFLAGS={flags}', file=env)
       - run: cargo build --locked --release -p qemu-profile
       - run: npm run bundle
       - run: python scripts/package.py
@@ -73,11 +86,9 @@ jobs:
             openbox >/dev/null 2>&1 &
             /usr/bin/python3 tests/linux_desktop.py --archive artifacts
           '
-      - name: Verify independent TCG guests and stdio transport
+      - name: Verify launcher compatibility and stdio transport
         if: runner.os == 'Linux'
-        run: |
-          cargo test --locked --test catalog -- --ignored
-          uv run --script tests/compatibility.py --bin target/release
+        run: uv run --script tests/compatibility.py --bin target/release
       - uses: actions/upload-artifact@v7
         with:
           name: qemu-profile-${{ runner.os }}

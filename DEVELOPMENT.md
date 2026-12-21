@@ -10,7 +10,21 @@ cargo build --locked -p qemu-profile
 npm run desktop
 ```
 
-开发时 Vite 只监听回环地址，需从 Tauri 使用应用。CLI 的默认 Cargo 工作区不依赖前端。生产构建从仓库根目录执行以下命令，打包脚本需要 Python 3.10+ 和 Git。
+开发时 Vite 只监听回环地址，需从 Tauri 使用应用。CLI 的默认 Cargo 工作区不依赖前端。打包脚本需要 Python 3.10+ 和 Git。发布构建前，在当前终端为 Rust 的诊断信息设置路径映射。否则可执行文件可能包含编译者的主目录，打包脚本会拒绝这些文件。
+
+Windows PowerShell 可同时覆盖两种路径分隔符。
+
+```powershell
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$HOME=/build" + [char]31 + "--remap-path-prefix=$($HOME.Replace('\','/'))=/build"
+```
+
+Linux 只需映射一种路径。
+
+```sh
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+```
+
+在相同终端中从仓库根目录构建发行包。
 
 ```sh
 cargo build --release --locked -p qemu-profile

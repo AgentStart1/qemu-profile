@@ -163,6 +163,16 @@ it("shows Docker and SSH separately, copies configured addresses and warns befor
   expect(api.execute).not.toHaveBeenCalled();
 });
 
+it("distinguishes Docker protocol failure from an SSH banner", async () => {
+  const { user } = display([
+    { ...backend, serviceStatus: "unhealthy", sshStatus: "protocol" },
+  ]);
+  await user.click(await screen.findByRole("button", { name: "管理后端" }));
+  expect(screen.getByText("异常")).toBeTruthy();
+  expect(screen.getByText("已收到协议横幅")).toBeTruthy();
+  expect(screen.getByText(/\/_ping/)).toBeTruthy();
+});
+
 it("keeps discovered backends read-only and respects their exclusive runtime even when filtered out", async () => {
   const readonly = { ...backend, managed: false, alpineNetwork: undefined };
   const standby = {

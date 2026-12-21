@@ -36,7 +36,7 @@ pub fn execute(c: &Catalog, p: &Profile, d: &Value, request: &Request) -> Result
     if let Some(expected) = request.launch.as_deref() {
         ensure!(
             current.as_ref().is_some_and(|r| r.launch == expected),
-            "Requested launch is no longer current"
+            crate::Failure::LaunchChanged
         );
     }
     match request.action {
@@ -76,10 +76,7 @@ pub fn execute(c: &Catalog, p: &Profile, d: &Value, request: &Request) -> Result
             return Ok(None);
         }
         Action::Start => {
-            ensure!(
-                !exists(&h.join(TEST))?,
-                "Retained test lease. Inspect before recovery"
-            );
+            ensure!(!exists(&h.join(TEST))?, crate::Failure::LeaseRetained);
             if current.is_some() {
                 recover(c, p, current.as_ref(), &guards)?;
             }
@@ -234,10 +231,7 @@ fn stop(
 ) -> Result<()> {
     let h = &p.home;
     let owner = abandoned_launcher(h, Some(r))?;
-    ensure!(
-        !exists(&h.join(TEST))?,
-        "Test lease retained. Inspect before shutdown"
-    );
+    ensure!(!exists(&h.join(TEST))?, crate::Failure::LeaseRetained);
     let force = request.action == Action::Quit;
     let power = crate::qmp::Power::prepare(force, r.connect(h, force))?;
     if let Some(o) = owner {
@@ -254,10 +248,7 @@ fn stop(
     }
     let deadline = Instant::now() + Duration::from_secs(if force { 15 } else { 60 });
     while !r.exited()? {
-        ensure!(
-            Instant::now() < deadline,
-            "Shutdown still pending. No automatic escalation"
-        );
+        ensure!(Instant::now() < deadline, crate::Failure::ShutdownPending);
         thread::sleep(Duration::from_millis(100));
     }
     while let Err(e) = ports(c, p, Some(r)) {

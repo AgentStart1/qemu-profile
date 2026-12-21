@@ -298,7 +298,7 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
 
 pub fn stop(p: &Profile, expected: &str, force: bool, wait: bool) -> Result<()> {
     let mut r = Launch::read(p)?.context("No running VM")?;
-    ensure!(r.id == expected, "Launch changed before shutdown");
+    ensure!(r.id == expected, crate::Failure::LaunchChanged);
     let power = crate::qmp::Power::prepare(force, r.connect(p, force))?;
     lease::scope(&p.home)?;
     r.require(p)?;
@@ -318,7 +318,7 @@ pub fn stop(p: &Profile, expected: &str, force: bool, wait: bool) -> Result<()> 
         let end = Instant::now() + Duration::from_secs(if force { 10 } else { 60 });
         while birth(r.pid)? == Some(r.created) {
             if Instant::now() >= end {
-                bail!("Shutdown still pending. No automatic force stop was attempted");
+                bail!(crate::Failure::ShutdownPending);
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -331,7 +331,7 @@ pub fn screenshot(p: &Profile, expected: Option<&str>) -> Result<Vec<u8>> {
     let r = Launch::read(p)?.context("Guest stopped")?;
     ensure!(
         expected.is_none_or(|id| id == r.id),
-        "Launch changed during capture"
+        crate::Failure::LaunchChanged
     );
     let mut q = r.monitor(p)?;
     let data = capture(&mut q, p, r.pid, r.created)?;

@@ -177,7 +177,7 @@ impl Record {
     pub fn require(&self, h: &Path) -> Result<()> {
         ensure!(
             Self::read(h)?.as_ref() == Some(self),
-            "Guest launch changed"
+            crate::Failure::LaunchChanged
         );
         self.identity.verify(self.pid)
     }
@@ -300,7 +300,14 @@ impl Record {
 
 pub fn occupation(h: &Path, live: &mut Live) -> Result<()> {
     live.dedicated = lease::exists(&h.join("dedicated.json"))?;
-    let authorized = lease::scope(h).is_ok();
+    let reservation = lease::scope(h);
+    let authorized = reservation.is_ok();
+    let uncertain = reservation.as_ref().is_err_and(|err| {
+        !matches!(
+            err.downcast_ref::<crate::Failure>(),
+            Some(crate::Failure::ScopeDenied)
+        )
+    });
     let launcher = Owner::status(&h.join(SESSION));
     let test = Owner::status(&h.join(TEST));
     live.launcher_owner = Some(launcher);
@@ -308,6 +315,7 @@ pub fn occupation(h: &Path, live: &mut Live) -> Result<()> {
     let stop = lease::pending_stop(h)?;
     live.occupancy = Some(
         if stop
+            || uncertain
             || [launcher, test]
                 .iter()
                 .any(|s| !matches!(s, OwnerState::Absent | OwnerState::Active))
@@ -323,8 +331,8 @@ pub fn occupation(h: &Path, live: &mut Live) -> Result<()> {
     );
     live.busy =
         !authorized || !matches!(live.occupancy, Some(Occupancy::Idle | Occupancy::Reserved));
-    if !authorized {
-        live.detail = Some("Dedicated guest requires matching operator scope".into());
+    if let Err(error) = reservation {
+        live.detail = Some(error.to_string());
     }
     Ok(())
 }

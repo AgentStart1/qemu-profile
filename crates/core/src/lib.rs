@@ -6,6 +6,8 @@ mod clone;
 pub use clone::CloneMode;
 mod compat;
 mod endpoint;
+mod failure;
+pub use failure::Failure;
 mod hardware;
 mod installation;
 mod lease;

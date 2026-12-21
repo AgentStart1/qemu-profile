@@ -476,7 +476,7 @@ impl Catalog {
             let before = old.document.as_ref().context("Missing original profile")?;
             ensure!(
                 before.engine == doc.engine && before.revision == doc.revision,
-                "Profile changed. Reopen it before editing"
+                crate::Failure::RevisionChanged
             );
             ensure!(
                 old.profile.os == p.os,

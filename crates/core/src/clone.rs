@@ -56,7 +56,7 @@ impl Catalog {
         let mut doc = entry.document.context("Missing source profile")?;
         ensure!(
             revision.is_none_or(|r| doc.revision.as_deref() == Some(r)),
-            "Source profile changed"
+            crate::Failure::RevisionChanged
         );
         ensure!(p.home.is_dir(), "No source disk");
         let _leases = native::guard(p)?;
@@ -166,7 +166,7 @@ impl Catalog {
             .context("Import a new target profile first")?;
         ensure!(
             revision.is_none_or(|r| doc.revision.as_deref() == Some(r)),
-            "Target profile changed"
+            crate::Failure::RevisionChanged
         );
         let d = &doc.data;
         ensure!(

@@ -75,7 +75,7 @@ pub fn escape(path: &Path) -> Result<String> {
 pub fn check_ports(ports: impl IntoIterator<Item = u16>) -> Result<()> {
     for port in ports {
         TcpListener::bind(("127.0.0.1", port))
-            .with_context(|| format!("Loopback port {port} is unavailable"))?;
+            .with_context(|| crate::Failure::PortUnavailable(port))?;
     }
     Ok(())
 }

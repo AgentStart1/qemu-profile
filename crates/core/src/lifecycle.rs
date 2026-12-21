@@ -46,9 +46,12 @@ impl Catalog {
         } else {
             let r = crate::machine::Record::read(&p.home)?.context("No active launch")?;
             ensure!(
-                expected.is_none_or(|id| id == r.launch)
-                    && matches!(r.phase, Phase::Booting | Phase::Ready),
-                "Guest stopped or launch changed"
+                expected.is_none_or(|id| id == r.launch),
+                crate::Failure::LaunchChanged
+            );
+            ensure!(
+                matches!(r.phase, Phase::Booting | Phase::Ready),
+                "Guest is not available for capture"
             );
             let mut q = r.monitor(&p.home)?;
             let png = native::capture(&mut q, p, r.pid, r.identity.validate()?)?;
@@ -79,7 +82,7 @@ impl Catalog {
                 .revision
                 .as_ref()
                 .is_none_or(|v| Some(v) == doc.revision.as_ref()),
-            "Profile changed. Refresh before continuing"
+            crate::Failure::RevisionChanged
         );
         let p = &entry.profile;
         if p.engine == Engine::Work
@@ -105,10 +108,7 @@ impl Catalog {
             return native::recover(p, &doc.data, request.launch.as_deref()).map(|_| None);
         }
         let live = self.live(p)?;
-        ensure!(
-            !live.busy,
-            "An operation or test lease is active. Check recovery status"
-        );
+        ensure!(!live.busy, crate::Failure::LeaseRetained);
         let action = request.action;
         ensure!(
             request.requirements.is_none()
@@ -131,7 +131,7 @@ impl Catalog {
                     .launch
                     .as_ref()
                     .is_none_or(|v| live.launch.as_ref() == Some(v)),
-                "Launch changed before shutdown"
+                crate::Failure::LaunchChanged
             );
             ensure!(
                 action != Action::Quit || p.engine == Engine::Disk,

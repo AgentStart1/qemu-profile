@@ -94,9 +94,12 @@ pub fn scope(home: &Path) -> Result<bool> {
         .filter(|s| !s.trim().is_empty())
         .context("Invalid dedicated guest marker")?;
     ensure!(
-        marker == json!({"scope":scope})
-            && std::env::var("QEMU_GUEST_SCOPE").as_deref() == Ok(scope),
-        "Dedicated guest requires matching operator scope"
+        marker == json!({"scope":scope}),
+        "Invalid dedicated guest marker"
+    );
+    ensure!(
+        std::env::var("QEMU_GUEST_SCOPE").as_deref() == Ok(scope),
+        crate::Failure::ScopeDenied
     );
     Ok(true)
 }
@@ -141,7 +144,7 @@ impl Guards {
         scope(home)?;
         ensure!(
             !pending_stop(home)? && !exists(&home.join(TEST))? && !exists(&home.join(SESSION))?,
-            "Active or retained lease. Check status before recovery"
+            crate::Failure::LeaseRetained
         );
         Ok(())
     }

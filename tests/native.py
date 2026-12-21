@@ -257,11 +257,13 @@ def verify(binary, root, env, shutdown_timeout=False):
         assert not reply.stderr, reply.stderr
         return json.loads(reply.stdout)
 
-    def denied(*args):
+    def denied(*args, code=None):
         reply = call(*args)
         assert reply.returncode == 1 and not reply.stdout, (args, reply.stdout, reply.stderr)
         err = json.loads(reply.stderr)
         assert not err['ok'] and err['code'] and err['error'], err
+        if code:
+            assert err['code'] == code, err
         return err['error']
 
     def status():
@@ -311,7 +313,7 @@ def verify(binary, root, env, shutdown_timeout=False):
     rev = status()['revision']
     write(root / 'work.json', dict(profile, memory=576))
     run('edit', vm_id, 'work.json', '--if-revision', rev)
-    denied('edit', vm_id, 'work.json', '--if-revision', rev)
+    denied('edit', vm_id, 'work.json', '--if-revision', rev, code='revision_changed')
     assert status()['memory'] == 576
     plan = run('plan', vm_id)
     assert '-S' in plan['args'] and plan['accelerator'] == 'tcg'
@@ -321,15 +323,18 @@ def verify(binary, root, env, shutdown_timeout=False):
     with socket.socket() as s:
         s.bind(('127.0.0.1', profile['ssh_port']))
         s.listen()
-        denied('start', vm_id)
+        denied('start', vm_id, code='port_unavailable')
     assert not (home / 'running.json').exists()
     for guard in ('session.guard', 'test-environment.guard', 'stop.guard'):
         with guarded(home / guard):
-            denied('start', vm_id)
+            denied('start', vm_id, code='operation_in_progress')
     reservation = home / 'dedicated.json'
     write(reservation, {'scope': 'test-only'})
     assert status()['occupancy'] == 'reserved' and status()['busy']
     assert not run('status', vm_id, extra={'QEMU_GUEST_SCOPE': 'test-only'})['busy']
+    denied('start', vm_id, code='scope_denied')
+    write(reservation, {'scope': ''})
+    assert status()['occupancy'] == 'unknown' and status()['busy']
     denied('start', vm_id)
     reservation.unlink()
     disk = home / 'disk.qcow2'
@@ -410,7 +415,7 @@ def verify(binary, root, env, shutdown_timeout=False):
             write(test / 'owner.json', owner)
             assert status()['occupancy'] == 'leased' and status()['state'] == 'ready'
             run('screenshot', vm_id, '-o', 'leased.png')
-            denied('stop', vm_id, '--force', '--if-launch', launch)
+            denied('stop', vm_id, '--force', '--if-launch', launch, code='lease_retained')
             denied('recover', vm_id)
             write(test / 'owner.json', {})
             assert status()['occupancy'] == 'unknown'
@@ -423,7 +428,7 @@ def verify(binary, root, env, shutdown_timeout=False):
         if shutdown_timeout:
             # There is no guest OS to acknowledge ACPI. Restart must not
             # silently issue quit, terminate QEMU, or start another generation.
-            assert 'still pending' in denied('restart', 'peer', '--if-launch', peer['launch'])
+            assert 'still pending' in denied('restart', 'peer', '--if-launch', peer['launch'], code='shutdown_pending')
             pending = run('status', 'peer')
             assert pending['state'] == 'stopping' and pending['qmpReady']
             assert pending['launch'] == peer['launch'] and pending['pid'] == peer['pid']
@@ -464,7 +469,7 @@ def verify(binary, root, env, shutdown_timeout=False):
         assert status()['state'] == 'stopped' and not (home / 'running.json').exists()
         new = run('start', vm_id)['launch']
         assert launch != new
-        denied('stop', vm_id, '--force', '--if-launch', launch)
+        denied('stop', vm_id, '--force', '--if-launch', launch, code='launch_changed')
         assert status()['launch'] == new
         if os.name == 'posix':
             with unresponsive(home, new):

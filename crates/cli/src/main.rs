@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
-use qemu_profile_core::{Action, Catalog, Document, Engine, PRESETS, Request, python, runtime_dir};
+use qemu_profile_core::{
+    Action, Catalog, Document, Engine, Failure, PRESETS, Request, python, runtime_dir,
+};
 use serde_json::json;
 use std::{env, fs::File, io::Write, path::PathBuf, process::Command};
 
@@ -253,7 +255,7 @@ fn main() -> std::process::ExitCode {
             if json {
                 eprintln!(
                     "{}",
-                    json!({"ok":false,"code":"operation_failed","error":format!("{err:#}")})
+                    json!({"ok":false,"code":Failure::code(&err),"error":format!("{err:#}")})
                 )
             } else {
                 eprintln!("Error: {err:#}")

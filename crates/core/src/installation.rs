@@ -51,6 +51,14 @@ pub fn user(d: &Value) -> Result<&str> {
     Ok(name)
 }
 
+pub fn valid_package(name: &str) -> bool {
+    let edge = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    name.len() >= 2
+        && name.as_bytes().first().is_some_and(edge)
+        && name.as_bytes().last().is_some_and(edge)
+        && name.bytes().all(|b| edge(&b) || b"+.-".contains(&b))
+}
+
 fn initialization(p: &Profile, record: &Value) -> Result<()> {
     let object = record.as_object().context("Invalid desktop receipt")?;
     let desktop = &record["desktop"];
@@ -87,10 +95,7 @@ fn initialization(p: &Profile, record: &Value) -> Result<()> {
         packages == runtime.get("packages").unwrap_or(&empty)
             && packages.as_array().is_some_and(|items| items.is_empty()
                 || (p.os == "ubuntu"
-                    && items.iter().all(|v| v.as_str().is_some_and(|s| s.len() > 1
-                        && s.bytes().all(|b| b.is_ascii_lowercase()
-                            || b.is_ascii_digit()
-                            || b"+.-".contains(&b)))))),
+                    && items.iter().all(|v| v.as_str().is_some_and(valid_package)))),
         "Conflicting package receipt"
     );
     let declarations = &runtime["hooks"];

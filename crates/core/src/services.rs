@@ -248,16 +248,25 @@ impl Ssh {
         })
     }
 
-    fn accept(&self, remote: &str, limit: Duration) -> Result<()> {
+    pub fn probe(&self, remote: &str, limit: Duration) -> Result<Vec<u8>> {
         runtime()?.block_on(async {
             timeout(limit, async {
                 let session = self.connect().await?;
                 let mut channel = session.channel_open_session().await?;
                 channel.exec(true, remote).await?;
+                channel.eof().await?;
+                let mut output = Vec::new();
                 loop {
                     match channel.wait().await {
                         Some(ChannelMsg::ExitStatus { exit_status: 0 }) => {
-                            return Ok::<(), anyhow::Error>(());
+                            return Ok::<_, anyhow::Error>(output);
+                        }
+                        Some(ChannelMsg::Data { data }) => {
+                            ensure!(
+                                output.len() + data.len() <= 4 * 1024 * 1024,
+                                "Guest output exceeds limit"
+                            );
+                            output.extend_from_slice(&data);
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
                             bail!("Guest acceptance exited with {exit_status}")
@@ -270,8 +279,12 @@ impl Ssh {
                 }
             })
             .await
-            .context("SSH acceptance timed out")?
-        })?;
+            .context("SSH verification timed out")?
+        })
+    }
+
+    fn accept(&self, remote: &str, limit: Duration) -> Result<()> {
+        self.probe(remote, limit)?;
         if self.pins.is_empty() {
             let key = self.observed.get().context("Missing SSH identity")?;
             let label = if self.port == 22 {

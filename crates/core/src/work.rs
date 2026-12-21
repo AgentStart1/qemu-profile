@@ -41,10 +41,45 @@ pub fn execute(c: &Catalog, p: &Profile, d: &Value, request: &Request) -> Result
     }
     match request.action {
         Action::Recover => {
-            recover(c, p, current.as_ref(), &guards)?;
+            if let Some(r) = &current
+                && !r.exited()?
+            {
+                let owner = abandoned_launcher(h, Some(r))?;
+                let test = Owner::load(&h.join(TEST))?;
+                ensure!(
+                    test.is_some() || (r.phase == Phase::Ready && owner.is_some()),
+                    "Guest still running. Use an explicit stop for a verified launch"
+                );
+                if let Some(test) = &test {
+                    crate::recovery::live_lease(c, p, d, r, test)?;
+                }
+                if let Some(owner) = owner
+                    && r.phase == Phase::Ready
+                {
+                    lease::scope(h)?;
+                    r.monitor(h)?;
+                    owner.retire(&h.join(SESSION))?;
+                }
+            } else {
+                recover(c, p, current.as_ref(), &guards)?;
+                if exists(&h.join(storage::PENDING))? {
+                    ensure!(
+                        exists(&h.join(storage::BOOTSTRAP))?
+                            && installation::check(p, d)?
+                            && registry::current(c, p)?.is_some_and(|v| v["clone"] != true),
+                        "Unconfirmed disk initialization. Inspect the handoff journal"
+                    );
+                    installation::seal(p, d)?;
+                    storage::work(p, d)?;
+                }
+            }
             return Ok(None);
         }
         Action::Start => {
+            ensure!(
+                !exists(&h.join(TEST))?,
+                "Retained test lease. Inspect before recovery"
+            );
             if current.is_some() {
                 recover(c, p, current.as_ref(), &guards)?;
             }

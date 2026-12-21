@@ -13,6 +13,7 @@ pub use plan::{Kind, Plan};
 mod lifecycle;
 mod machine;
 mod native;
+mod recovery;
 mod registry;
 pub use lease::OwnerState;
 pub use machine::Occupancy;

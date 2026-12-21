@@ -282,7 +282,30 @@ def verify(binary, root, env):
         finally:
             (test / 'owner.json').unlink(missing_ok=True)
             test.rmdir()
-        quit_vm('peer', load(other / 'running.json')['launch'])
+        peer = load(other / 'running.json')
+        quit_vm('peer', peer['launch'])
+        # Reproduce a lease left by an exited owner. Unfinished work, live SSH
+        # children and older guest generations must remain protected.
+        retired = dict(owner, pid=peer['pid'], identity=peer['identity'])
+        test.mkdir()
+        try:
+            child = dict(pid=record['pid'], identity=record['identity'])
+            for work in (dict(kind='idle', child=child), dict(kind='idle', child=None),
+                         dict(kind='native', session=record['session'], user='developer'),
+                         dict(kind='native-cleanup', session=peer['session'], user='developer')):
+                write(test / 'owner.json', dict(retired, work=work))
+                denied('recover', vm_id, '--if-launch', launch)
+                assert load(test / 'owner.json')['work'] == work
+            write(test / 'owner.json', dict(retired, phase='cleanup-uncertain'))
+            denied('recover', vm_id, '--if-launch', launch)
+            write(test / 'owner.json', retired)
+            denied('stop', vm_id, '--force')
+            run('recover', vm_id, '--if-launch', launch)
+            assert not test.exists() and status()['occupancy'] == 'idle'
+        finally:
+            if test.exists():
+                (test / 'owner.json').unlink(missing_ok=True)
+                test.rmdir()
         assert status()['launch'] == launch
         crash(home, launch)
         for _ in range(50):
@@ -307,6 +330,29 @@ def verify(binary, root, env):
         assert status()['state'] == 'stopped'
         assert not any((home / f).exists() for f in ('running.json', 'native-launch.json', 'session.lock'))
         print('PASS failed acceptance rolled back', flush=True)
+        write(root / 'work.json', dict(profile, acceptance=[str(cli), 'invalid-command'], timeout=45))
+        run('edit', vm_id, 'work.json', '--if-revision', status()['revision'])
+        with subprocess.Popen([cli, 'start', vm_id, '--json'], cwd=root, env=env,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as launcher:
+            try:
+                for _ in range(100):
+                    if status()['state'] == 'booting' and status()['qmpReady']:
+                        break
+                    assert launcher.poll() is None
+                    time.sleep(.05)
+                assert status()['state'] == 'booting'
+                interrupted = status()['launch']
+                denied('start', vm_id)
+                denied('stop', vm_id, '--force')
+            finally:
+                launcher.kill()
+                launcher.wait()
+        assert status()['state'] == 'recovery-required'
+        assert status()['launcherOwner'] == 'owner-exited'
+        denied('recover', vm_id, '--if-launch', interrupted)
+        quit_vm(vm_id, interrupted)
+        assert status()['state'] == 'stopped'
+        print('PASS interrupted launcher retained a controllable, unaccepted generation', flush=True)
 
         base = root / 'base 磁盘,1.raw'
         with base.open('wb') as stream:

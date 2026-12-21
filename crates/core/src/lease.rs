@@ -247,7 +247,7 @@ impl Owner {
             && self.token == session
             && self.work == json!({"kind":"qemu","launch":launch})
     }
-    pub fn recoverable(&self) -> Result<()> {
+    pub fn abandoned_work(&self) -> Result<Value> {
         ensure!(
             self.state()? == OwnerState::OwnerExited,
             "Active, retained or unverified lease"
@@ -267,7 +267,11 @@ impl Owner {
                 "Transport child may still be running"
             );
         }
-        if work != json!({"kind":"idle"}) {
+        Ok(work)
+    }
+
+    pub fn recoverable(&self) -> Result<()> {
+        if self.abandoned_work()? != json!({"kind":"idle"}) {
             bail!("Unresolved guest work. Use explicit guest recover for remote operations")
         }
         Ok(())

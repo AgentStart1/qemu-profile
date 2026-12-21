@@ -22,7 +22,10 @@ impl Lab {
         Self { dir, c }
     }
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_qemu-profile"))
+        // A cross-compiled test can run on a target host with no source checkout.
+        let binary = std::env::var_os("QEMU_PROFILE_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_qemu-profile").into());
+        Command::new(binary)
             .env("QEMU_PROFILE_HOME", &self.c.root)
             .env("QEMU_GUESTS_REGISTRY_DIR", &self.c.registry)
             .env("QEMU_ALPINE_BASE_DIR", &self.c.alpine)

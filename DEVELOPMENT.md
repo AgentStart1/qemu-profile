@@ -81,7 +81,9 @@ uv run --script tests/compatibility.py --bin target/release
 uv run --script tests/desktop.py --bin target/release --standalone --output artifacts/screens
 ```
 
-`compatibility.py` 将旧 Python 启动计划作为对照，并测试新旧运行记录交接和 MCP。Windows 桌面测试需要交互式会话和 WebView2，调试端口只用于测试窗口，用户数据目录独立。Linux 桌面测试需要 AT-SPI、Xvfb、Openbox、xdotool、Pillow 及系统 Python 绑定。在独立测试显示中运行，完整依赖见 Check 工作流。
+跨平台执行已编译的 `catalog` 测试时，可用 `QEMU_PROFILE_TEST_BINARY` 指向目标机解压后的 CLI 绝对路径。此变量仅由测试程序读取。
+
+`compatibility.py` 将旧 Python 启动计划作为对照，并测试新旧运行记录交接和 MCP。Windows 桌面测试需要交互式会话和 WebView2，调试端口只用于测试窗口，用户数据目录独立。Linux 桌面测试需要 AT-SPI、Xvfb、Openbox、python3-xlib、Pillow 及系统 Python 绑定。在独立测试显示中运行，完整依赖见 Check 工作流。
 
 ```sh
 dbus-run-session -- xvfb-run -a -s "-screen 0 1400x1000x24" sh -c '

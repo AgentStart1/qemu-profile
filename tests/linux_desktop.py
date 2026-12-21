@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from PIL import ImageGrab
+from Xlib import X, Xatom, display, protocol
 import pyatspi
 
 import native
@@ -46,6 +47,32 @@ def find(process, name, action=False, timeout=20):
             pass  # WebKit may replace the subtree during a render.
         time.sleep(.2)
     raise TimeoutError(name)
+
+
+def close_window(process):
+    # Ask the same GTK window to close using its advertised window-manager
+    # protocol. Sending Alt+F4 after an asynchronous dialog action races focus.
+    server = display.Display()
+    try:
+        atom = server.intern_atom
+        root = server.screen().root
+        clients = root.get_full_property(atom('_NET_CLIENT_LIST'), Xatom.WINDOW)
+        windows = []
+        for xid in clients.value:
+            window = server.create_resource_object('window', xid)
+            owner = window.get_full_property(atom('_NET_WM_PID'), Xatom.CARDINAL)
+            if owner and owner.value[0] == process.pid and window.get_wm_name() == 'QEMU Profile':
+                windows.append(window)
+        window, = windows
+        close = atom('WM_DELETE_WINDOW')
+        assert close in window.get_wm_protocols()
+        event = protocol.event.ClientMessage(window=window, client_type=atom('WM_PROTOCOLS'),
+                                             data=(32, [close, X.CurrentTime, 0, 0, 0]))
+        window.send_event(event)
+        server.sync()
+    finally:
+        server.close()
+    assert process.wait(15) == 0
 
 
 def run_desktop(binary, root, output):
@@ -90,14 +117,8 @@ def run_desktop(binary, root, output):
         find(process, '确认强制退出')
         snap('confirm')
         click('取消')
-        # Only address the window owned by our child in the isolated display.
-        window = subprocess.check_output(['xdotool', 'search', '--all', '--onlyvisible',
-                                          '--pid', str(process.pid), '--name', '^QEMU Profile$'],
-                                         text=True).splitlines()
-        assert len(window) == 1, window
-        subprocess.run(['xdotool', 'windowactivate', '--sync', window[0], 'key', 'alt+F4'],
-                       check=True, timeout=8)
-        assert process.wait(15) == 0
+        find(process, '强制退出')
+        close_window(process)
         after = run('status', 'ubuntu-tcg')
         assert after['launch'] == first['launch'] and after['qmpReady']
         run('screenshot', 'ubuntu-tcg', '-o', 'survived.png')

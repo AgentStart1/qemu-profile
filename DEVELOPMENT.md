@@ -20,6 +20,16 @@ python scripts/package.py
 
 `artifacts/` 下生成便携 ZIP 和摘要。脚本只收录两个 release 程序和限定目录中受 Git 跟踪的运行时文件。它会替换同版本同平台的本地生成包，不发布到网络。新增运行时输入需纳入 Git。Linux 解压时请保留执行权限。
 
+## 持续集成与发布
+
+PR 和手动运行使用 [Check](.github/workflows/check.yml)。合并或直接推送到 `main`、发布 GitHub Release 时，[构建工作流](.github/workflows/build.yml) 调用同一套检查。Windows 和 Linux 各生成一个 Actions 产物，包含便携 ZIP 和对应的 `.sha256` 文件。Go 代理在 Linux 上运行 `go test -race ./...`。
+
+主分支构建填充 Cargo 依赖和编译缓存。PR 可恢复同平台、同工具链的主分支缓存。桌面和运行时前端按各自的 npm 锁文件缓存，pip、uv、Go 和 Playwright 也分别使用对应的依赖文件或测试脚本生成缓存键。
+
+发布前更新项目版本并在目标提交上创建标签。正式版或预发布版发布后，工作流构建该标签。全部检查成功后，上传任务下载本次运行的产物，核对两个 ZIP 的校验值，再把这四个文件附到触发构建的 Release。重跑时跳过内容相同的附件，保留已有的同名文件。仅推送标签或保存草稿不会上传附件。
+
+[Dependabot](.github/dependabot.yml) 每周按 GitHub Actions、Cargo、npm、pip、Go 模块和 Docker 分组检查版本更新。两个 npm 目录共用一组。启用安全更新后，各生态的安全修复单独成组。若更新 `runtime/ui` 后生成的面板有变化，运行 `npm ci --prefix runtime/ui` 和 `npm run build --prefix runtime/ui`，将更新的 `runtime/templates/status-panel.html` 一并提交。
+
 ## 结构与兼容性
 
 - `crates/core` 负责配置读写、目录合并、状态与生命周期。以状态目录的规范路径计算兼容 ID，保存时使用目录锁、实例锁和同目录原子替换。编辑要求修订值一致且实例已停止。仅目录发现不产生控制权限。

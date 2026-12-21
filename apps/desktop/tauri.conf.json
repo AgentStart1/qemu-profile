@@ -1,0 +1,40 @@
+{
+  "$schema": "../../node_modules/@tauri-apps/cli/config.schema.json",
+  "productName": "QEMU Profile",
+  "version": "0.1.0",
+  "identifier": "io.github.storytellerf.qemu-profile",
+  "build": {
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../web/dist",
+    "beforeDevCommand": {
+      "cwd": "../..",
+      "script": "npm run dev"
+    },
+    "beforeBuildCommand": {
+      "cwd": "../..",
+      "script": "npm run build"
+    }
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "QEMU Profile",
+        "width": 1240,
+        "height": 820,
+        "minWidth": 820,
+        "minHeight": 620,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost 'self'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

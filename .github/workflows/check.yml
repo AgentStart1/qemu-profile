@@ -1,0 +1,91 @@
+name: QEMU Profile
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - name: Linux desktop and virtual machine dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf qemu-utils qemu-system-x86
+      - run: rustup component add rustfmt clippy
+      - run: cargo fmt --check
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --locked --workspace
+      - run: cargo build --locked --release -p qemu-profile
+      - run: npm run bundle
+      - run: python scripts/package.py
+      - name: Verify independent TCG guests and stdio transport
+        if: runner.os == 'Linux'
+        run: |
+          cargo test --locked --test catalog -- --ignored
+          uv run --script tests/compatibility.py --bin target/release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qemu-profile-${{ runner.os }}
+          path: artifacts/*.zip*
+          if-no-files-found: error
+
+  compatibility:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: runtime
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - run: npm ci --prefix ui
+      - run: npm run build --prefix ui
+      - run: git diff --exit-code -- templates/status-panel.html
+      - run: npm test --prefix ui
+      - run: uv run --script tests/test-status.py
+      - run: uv run --with playwright==1.62.0 playwright install --with-deps chromium
+      - run: uv run --script tests/test-status-panel.py
+      - run: python -m pip install -r scripts/requirements-guests.txt
+      - name: Offline runtime regressions
+        run: |
+          for test in tests/test-*.py; do
+            case "$test" in
+              tests/test-status*.py|tests/test-gvproxy-lifecycle.py|tests/test-vm-lifecycle.py) continue ;;
+            esac
+            python "$test"
+          done
+      - name: Verify actual QEMU and isolated gvproxy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-utils qemu-system-x86
+          source scripts/vm-utils.sh
+          install_gvproxy
+          export GVPROXY_BINARY="$(gvproxy_binary)"
+          python tests/test-gvproxy-lifecycle.py
+          python tests/test-vm-lifecycle.py

@@ -1,0 +1,12 @@
+{
+  "identifier": "main",
+  "description": "Local VM library with native file dialogs",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ]
+}

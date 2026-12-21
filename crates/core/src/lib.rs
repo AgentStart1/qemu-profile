@@ -1,6 +1,8 @@
 //! Local VM catalog. File locks serialize writers across CLI and desktop processes.
 //! A profile is data. Only an explicit lifecycle command may execute a runtime.
 mod catalog;
+mod clone;
+pub use clone::CloneMode;
 mod compat;
 mod endpoint;
 mod hardware;
@@ -9,12 +11,17 @@ mod lease;
 mod plan;
 pub use plan::{Kind, Plan};
 mod lifecycle;
+mod machine;
 mod native;
+mod registry;
+pub use lease::OwnerState;
+pub use machine::Occupancy;
 mod platform;
 mod profile;
 mod qmp;
 mod services;
 mod storage;
+mod work;
 pub use services::Service;
 
 pub use catalog::{Catalog, Dashboard, Live, Machine, Phase};
@@ -124,6 +131,7 @@ pub struct Host {
     pub python: bool,
     pub bash: bool,
     pub runtime: bool,
+    pub compatibility_for: [&'static str; 4],
     pub accelerators: Vec<String>,
     pub home: PathBuf,
 }
@@ -168,6 +176,19 @@ pub fn bash() -> PathBuf {
     "bash".into()
 }
 
+fn installed(name: impl AsRef<std::ffi::OsStr>) -> bool {
+    let path = Path::new(&name);
+    let matches = |p: &Path| {
+        p.is_file()
+            || (cfg!(windows) && p.extension().is_none() && p.with_extension("exe").is_file())
+    };
+    if path.components().count() > 1 {
+        return matches(path);
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .any(|p| matches(&p.join(path)))
+}
+
 impl Catalog {
     pub fn doctor(&self) -> Host {
         let mut system = sysinfo::System::new();
@@ -200,8 +221,14 @@ impl Catalog {
             qemu: result.is_ok_and(|o| o.status.success()),
             accelerators,
             image_tool: available(command("qemu-img")),
-            python: available(command(python())),
-            bash: available(command(bash())),
+            python: installed(python()),
+            bash: installed(bash()),
+            compatibility_for: [
+                "install/resume",
+                "Alpine Docker",
+                "macOS / VirGL / custom",
+                "MCP / guest",
+            ],
             runtime: runtime_dir().is_ok(),
             home: self.root.clone(),
         }

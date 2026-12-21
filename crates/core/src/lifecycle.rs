@@ -22,6 +22,7 @@ pub enum Action {
     Stop,
     Restart,
     Quit,
+    Recover,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,19 +44,15 @@ impl Catalog {
         let bytes = if p.engine == Engine::Disk {
             native::screenshot(p, expected)?
         } else {
-            if let Some(id) = expected {
-                ensure!(
-                    self.live(p)?.launch.as_deref() == Some(id),
-                    "Launch changed"
-                );
-            }
-            let png = compat::screenshot(self, &p.id)?;
-            if let Some(id) = expected {
-                ensure!(
-                    self.live(p)?.launch.as_deref() == Some(id),
-                    "Launch changed"
-                );
-            }
+            let r = crate::machine::Record::read(&p.home)?.context("No active launch")?;
+            ensure!(
+                expected.is_none_or(|id| id == r.launch)
+                    && matches!(r.phase, Phase::Booting | Phase::Ready),
+                "Guest stopped or launch changed"
+            );
+            let mut q = r.monitor(&p.home)?;
+            let png = native::capture(&mut q, p, r.pid, r.identity.validate()?)?;
+            r.require(&p.home)?;
             png
         };
         ensure!(
@@ -66,6 +63,11 @@ impl Catalog {
     }
 
     pub fn execute(&self, key: &str, request: &Request) -> Result<()> {
+        self.execute_with_launch(key, request).map(|_| ())
+    }
+
+    /// Return the launch ID created by this call, never one sampled later.
+    pub fn execute_with_launch(&self, key: &str, request: &Request) -> Result<Option<String>> {
         let id = self.find(key)?.profile.id;
         let _guard = self.operation_lock(&id)?;
         let entry = self.find(&id)?;
@@ -80,6 +82,19 @@ impl Catalog {
             "Profile changed. Refresh before continuing"
         );
         let p = &entry.profile;
+        if p.engine == Engine::Work
+            && p.kind(&doc.data).native()
+            && request.action != Action::Install
+        {
+            return crate::work::execute(self, p, &doc.data, request);
+        }
+        if request.action == Action::Recover {
+            ensure!(
+                p.engine == Engine::Disk,
+                "Use the compatibility recovery tool for this runtime"
+            );
+            return native::recover(p, &doc.data, request.launch.as_deref()).map(|_| None);
+        }
         let live = self.live(p)?;
         ensure!(
             !live.busy,
@@ -122,7 +137,7 @@ impl Catalog {
                 self.legacy(p, &doc, &live, Action::Stop, wait, None)?;
             }
             if action != Action::Restart {
-                return Ok(());
+                return Ok(None);
             }
         } else {
             ensure!(
@@ -165,7 +180,7 @@ impl Catalog {
             );
         }
         if p.engine == Engine::Disk {
-            return native::start(p, &doc.data);
+            return native::start(p, &doc.data).map(Some);
         }
         let next = if action == Action::Install {
             Action::Install
@@ -173,6 +188,7 @@ impl Catalog {
             Action::Start
         };
         self.legacy(p, &doc, &live, next, false, request.requirements.as_ref())
+            .map(|_| None)
     }
 
     fn legacy(

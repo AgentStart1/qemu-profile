@@ -163,7 +163,7 @@ pub fn image_tool(d: &Value) -> Result<PathBuf> {
 }
 
 impl Plan {
-    pub fn work(p: &Profile, d: &Value, launch: &str, check: bool) -> Result<Self> {
+    pub(crate) fn work(p: &Profile, d: &Value, launch: &str, check: bool) -> Result<Self> {
         ensure!(
             p.kind(d).native() && p.engine == Engine::Work,
             "This guest uses the compatibility runtime"
@@ -308,7 +308,7 @@ impl Plan {
         Ok(())
     }
 
-    pub fn disk(p: &Profile, d: &Value, launch: &str, socket: PathBuf) -> Result<Self> {
+    pub(crate) fn disk(p: &Profile, d: &Value, launch: &str, socket: PathBuf) -> Result<Self> {
         let accel = p.accelerator.clone().context("Missing accelerator")?;
         let mut args = vec![
             "-S".into(),

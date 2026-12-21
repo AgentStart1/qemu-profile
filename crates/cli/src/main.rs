@@ -28,6 +28,32 @@ enum Cmd {
     Status {
         machine: String,
     },
+    /// Clone a stopped generic disk or use a reviewed template directory with --template.
+    Clone {
+        source: String,
+        target: String,
+        #[arg(long, conflicts_with = "template")]
+        linked: bool,
+        /// Interpret source as a template directory, target as a new saved work profile.
+        #[arg(long)]
+        template: bool,
+        #[arg(long, requires = "template")]
+        specialize: Option<PathBuf>,
+    },
+    /// Run an authenticated service check on an installed guest.
+    Health {
+        machine: String,
+    },
+    /// Inspect QEMU argv without launching. May contain private paths.
+    Plan {
+        machine: String,
+    },
+    /// Release only proven abandoned local records.
+    Recover {
+        machine: String,
+        #[arg(long)]
+        if_launch: Option<String>,
+    },
     Preset {
         #[command(subcommand)]
         command: PresetCmd,
@@ -42,6 +68,13 @@ enum Cmd {
     Import {
         path: PathBuf,
     },
+    /// Replace a stopped profile using the revision returned by status.
+    Edit {
+        machine: String,
+        path: PathBuf,
+        #[arg(long)]
+        if_revision: String,
+    },
     /// Print the local configuration. May contain private data.
     Show {
         machine: String,
@@ -54,7 +87,7 @@ enum Cmd {
         machine: String,
         #[arg(long)]
         wait: bool,
-        /// Immediately quit a native disk guest. Unsaved data can be lost.
+        /// Immediately quit a verified native VM. Unsaved data can be lost.
         #[arg(long)]
         force: bool,
         #[arg(long)]
@@ -63,6 +96,8 @@ enum Cmd {
     /// Wait for a clean shutdown before starting again.
     Restart {
         machine: String,
+        #[arg(long)]
+        if_launch: Option<String>,
     },
     Screenshot {
         machine: String,
@@ -196,8 +231,37 @@ fn create(c: &Catalog, args: Create) -> Result<Document> {
     Ok(doc)
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
+fn main() -> std::process::ExitCode {
+    use std::process::ExitCode;
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(err) if err.use_stderr() && env::args_os().any(|v| v == "--json") => {
+            eprintln!(
+                "{}",
+                json!({"ok":false,"code":"invalid_arguments","error":err.to_string()})
+            );
+            return ExitCode::from(2);
+        }
+        Err(err) => err.exit(),
+    };
+    let json = cli.json;
+    match dispatch(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            if json {
+                eprintln!(
+                    "{}",
+                    json!({"ok":false,"code":"operation_failed","error":format!("{err:#}")})
+                )
+            } else {
+                eprintln!("Error: {err:#}")
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn dispatch(cli: Cli) -> Result<()> {
     let c = Catalog::open()?;
     let run = |machine: String,
                action: Action,
@@ -205,7 +269,7 @@ fn main() -> Result<()> {
                wait: bool,
                launch: Option<String>|
      -> Result<()> {
-        c.execute(
+        let launch = c.execute_with_launch(
             &machine,
             &Request {
                 action,
@@ -218,7 +282,7 @@ fn main() -> Result<()> {
         if cli.json {
             println!(
                 "{}",
-                json!({"ok":true,"action":action,"machine":c.status(&machine)?})
+                json!({"ok":true,"launch":launch,"action":action,"machine":c.status(&machine)?})
             );
         } else {
             println!("{action:?} · {machine}");
@@ -290,6 +354,24 @@ fn main() -> Result<()> {
             "{}",
             serde_json::to_string_pretty(&c.preview(Document::load(&path)?, None)?)?
         ),
+        Cmd::Edit {
+            machine,
+            path,
+            if_revision,
+        } => {
+            let previous = c.status(&machine)?;
+            let mut doc = Document::load(&path)?;
+            doc.revision = Some(if_revision);
+            let id = c.save(doc, Some(&previous.id))?;
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok":true,"id":id,"revision":c.document(&id)?.revision})
+                )
+            } else {
+                println!("{id}")
+            }
+        }
         Cmd::Import { path } => save(Document::load(&path)?)?,
         Cmd::Create(args) => save(create(&c, args)?)?,
         Cmd::Start(t) => run(t.machine, Action::Start, t.requirements, false, None)?,
@@ -306,13 +388,60 @@ fn main() -> Result<()> {
             wait,
             if_launch,
         )?,
-        Cmd::Restart { machine } => run(machine, Action::Restart, None, true, None)?,
+        Cmd::Restart { machine, if_launch } => {
+            run(machine, Action::Restart, None, true, if_launch)?
+        }
+        Cmd::Recover { machine, if_launch } => {
+            run(machine, Action::Recover, None, false, if_launch)?
+        }
+        Cmd::Clone {
+            source,
+            target,
+            linked,
+            template,
+            specialize,
+        } => {
+            let id = if template {
+                c.provision(
+                    std::path::Path::new(&source),
+                    &target,
+                    specialize.as_deref(),
+                    None,
+                )?
+            } else {
+                c.clone_disk(
+                    &source,
+                    &target,
+                    if linked {
+                        qemu_profile_core::CloneMode::Linked
+                    } else {
+                        qemu_profile_core::CloneMode::Full
+                    },
+                    None,
+                )?
+            };
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok":true,"id":id,"mode":if linked||template{"linked"}else{"full"}})
+                )
+            } else {
+                println!("{id}")
+            }
+        }
+        Cmd::Health { machine } => {
+            println!("{}", serde_json::to_string_pretty(&c.health(&machine)?)?)
+        }
+        Cmd::Plan { machine } => println!("{}", serde_json::to_string_pretty(&c.plan(&machine)?)?),
         Cmd::Screenshot { machine, output } => {
             let data = c.screenshot(&machine, None)?;
             if output.as_os_str() == "-" {
                 std::io::stdout().lock().write_all(&data)?;
             } else {
                 File::create_new(output)?.write_all(&data)?;
+                if cli.json {
+                    println!("{}", json!({"ok":true,"bytes":data.len()}));
+                }
             }
         }
         Cmd::Mcp => {

@@ -25,6 +25,8 @@ pub struct Dashboard {
 #[serde(rename_all = "kebab-case")]
 pub enum Phase {
     Stopped,
+    Installing,
+    Starting,
     Booting,
     Ready,
     Running,
@@ -48,6 +50,13 @@ pub struct Live {
     pub ssh_ready: Option<bool>,
     pub service_ready: Option<bool>,
     pub accelerator: Option<String>,
+    pub occupancy: Option<crate::Occupancy>,
+    pub launcher_owner: Option<crate::OwnerState>,
+    pub test_owner: Option<crate::OwnerState>,
+    pub ssh_status: Option<crate::Service>,
+    pub service_status: Option<crate::Service>,
+    pub qmp_ready: Option<bool>,
+    pub detail: Option<String>,
 }
 
 impl Live {
@@ -61,6 +70,13 @@ impl Live {
             ssh_ready: None,
             service_ready: None,
             accelerator: None,
+            occupancy: None,
+            launcher_owner: None,
+            test_owner: None,
+            ssh_status: None,
+            service_status: None,
+            qmp_ready: None,
+            detail: None,
         }
     }
 }
@@ -71,6 +87,8 @@ pub struct Machine {
     pub id: String,
     pub name: String,
     pub engine: Engine,
+    pub kind: crate::Kind,
+    pub native_lifecycle: bool,
     pub os: String,
     pub cpus: u32,
     pub memory: u32,
@@ -124,7 +142,23 @@ impl Entry {
         if live.accelerator.is_none() {
             live.accelerator = p.accelerator.clone();
         }
+        let kind = p.kind(
+            self.document
+                .as_ref()
+                .map_or(&serde_json::Value::Null, |doc| &doc.data),
+        );
+        if live.occupancy.is_none() {
+            live.occupancy = Some(if live.state == Phase::Unknown {
+                crate::Occupancy::Unknown
+            } else if live.busy {
+                crate::Occupancy::Leased
+            } else {
+                crate::Occupancy::Idle
+            });
+        }
         Machine {
+            kind,
+            native_lifecycle: kind.native() && self.document.is_some(),
             id: p.id.clone(),
             name: p.name.clone(),
             engine: p.engine,
@@ -338,47 +372,97 @@ impl Catalog {
     pub fn list(&self) -> Result<Dashboard> {
         let mut warnings = vec![];
         let map = self.entries(&mut warnings)?;
-        let mut states =
-            compat::snapshot(self, map.values().map(|e| &e.profile)).unwrap_or_else(|e| {
-                warnings.push(format!("Compatibility status unavailable · {e:#}"));
-                BTreeMap::new()
-            });
+        let entries = map.into_values().collect::<Vec<_>>();
         let mut machines = Vec::new();
-        for entry in map.into_values() {
-            let p = &entry.profile;
-            let live = if p.engine == Engine::Disk {
-                native::status(p).unwrap_or_else(|e| {
-                    warnings.push(format!("{} · {e}", p.name));
-                    Live::new(Phase::Unknown)
-                })
-            } else {
-                states
-                    .remove(&p.id)
-                    .unwrap_or_else(|| Live::new(Phase::Unknown))
-            };
-            machines.push(entry.machine(live));
+        for chunk in entries.chunks(8) {
+            std::thread::scope(|scope| {
+                let tasks = chunk
+                    .iter()
+                    .map(|e| scope.spawn(|| self.observe(e)))
+                    .collect::<Vec<_>>();
+                for task in tasks {
+                    let machine = task
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("Status worker failed"))?;
+                    if machine.live.state == Phase::Unknown
+                        && let Some(reason) = &machine.live.detail
+                    {
+                        warnings.push(format!("{} · {reason}", machine.name));
+                    }
+                    machines.push(machine);
+                }
+                Ok::<(), anyhow::Error>(())
+            })?;
         }
         machines.sort_by_cached_key(|m| m.name.to_lowercase());
         Ok(Dashboard { machines, warnings })
     }
 
+    fn observe(&self, e: &Entry) -> Machine {
+        let live = self.live(&e.profile).unwrap_or_else(|err| {
+            let mut live = Live::new(Phase::Unknown);
+            live.busy = true;
+            live.occupancy = Some(crate::Occupancy::Unknown);
+            live.detail = Some(format!("{err}"));
+            live
+        });
+        e.machine(live)
+    }
+
     pub fn status(&self, key: &str) -> Result<Machine> {
-        let e = self.find(key)?;
-        let live = self.live(&e.profile)?;
-        Ok(e.machine(live))
+        Ok(self.observe(&self.find(key)?))
+    }
+
+    pub fn health(&self, key: &str) -> Result<Machine> {
+        let entry = self.find(key)?;
+        let p = &entry.profile;
+        let mut live = self.live(p)?;
+        if p.engine == Engine::Work {
+            let d = &entry
+                .document
+                .as_ref()
+                .context("Import the matching profile to verify SSH")?
+                .data;
+            crate::work::health(p, d, &mut live)?;
+        }
+        Ok(entry.machine(live))
     }
 
     pub(crate) fn live(&self, p: &Profile) -> Result<Live> {
-        if p.engine == Engine::Disk {
-            native::status(p)
-        } else {
-            compat::snapshot(self, [p].into_iter())?
-                .remove(&p.id)
-                .context("No runtime status")
+        match p.engine {
+            Engine::Disk => native::status(p),
+            Engine::Work => crate::machine::status(p),
+            Engine::Alpine => compat::alpine_status(self, p),
         }
     }
 
-    fn prepare(&self, mut doc: Document, edit: Option<&str>) -> Result<(Document, Profile)> {
+    pub(crate) fn check_clone_ports(&self, p: &Profile) -> Result<()> {
+        let mut warnings = vec![];
+        for other in self
+            .entries(&mut warnings)?
+            .into_values()
+            .map(|e| e.profile)
+            .filter(|o| o.id != p.id)
+        {
+            for port in [p.ssh, p.qmp, p.service].into_iter().flatten() {
+                ensure!(
+                    ![other.ssh, other.qmp, other.service].contains(&Some(port)),
+                    "Clone port already assigned"
+                );
+            }
+        }
+        ensure!(
+            warnings.is_empty(),
+            "Cannot verify all profiles before cloning"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        mut doc: Document,
+        edit: Option<&str>,
+    ) -> Result<(Document, Profile)> {
         doc.normalize(&self.root.join("profiles"))?;
         let mut p = self.parse(&doc)?;
         let entries = self.entries(&mut vec![])?;
@@ -481,6 +565,13 @@ impl Catalog {
         let _writer = lock(&self.root.join("catalog.lock"))?;
         let (doc, p) = self.prepare(doc, edit)?;
         let _operation = self.operation_lock(&p.id)?;
+        let _guards = if edit.is_some() && p.engine == Engine::Work && p.home.try_exists()? {
+            let guards = crate::lease::Guards::acquire(&p.home)?;
+            guards.idle(&p.home)?;
+            Some(guards)
+        } else {
+            None
+        };
         if edit.is_some() {
             let live = self.live(&p)?;
             if live.state != Phase::Stopped || live.busy {

@@ -103,8 +103,39 @@ pub fn status(p: &Profile) -> Result<Live> {
     Ok(live)
 }
 
-pub fn start(p: &Profile, d: &Value) -> Result<()> {
+pub fn recover(p: &Profile, d: &Value, expected: Option<&str>) -> Result<()> {
+    let path = record(p);
+    let pending = p.home.join("starting");
+    if !crate::lease::exists(&path)? {
+        ensure!(
+            expected.is_none() && !crate::lease::exists(&pending)?,
+            "Unconfirmed launch. Preserve the starting marker for inspection"
+        );
+        return Ok(());
+    }
+    let r: Launch = crate::lease::read(&path)?;
+    ensure!(
+        r.pid > 0
+            && r.created > 0
+            && expected.is_none_or(|id| id == r.id)
+            && birth(r.pid)? != Some(r.created),
+        "Guest is active or launch changed"
+    );
+    if crate::lease::exists(&pending)? {
+        ensure!(read_text(&pending)? == r.id, "Unconfirmed launch marker");
+    }
+    crate::storage::generic(p, d, false)?;
+    crate::endpoint::remove_socket(&channel(p, &r.id)?)?;
+    if crate::lease::exists(&pending)? {
+        fs::remove_file(pending)?;
+    }
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+pub fn start(p: &Profile, d: &Value) -> Result<String> {
     ensure!(status(p)?.state == Phase::Stopped, "Guest is not stopped");
+    recover(p, d, None)?;
     let id = Uuid::new_v4().to_string();
     let socket = channel(p, &id)?;
     private_dir(&p.home)?;
@@ -134,7 +165,7 @@ pub fn start(p: &Profile, d: &Value) -> Result<()> {
             return Err(error).context("Cannot launch qemu-system-x86_64");
         }
     };
-    let result = (|| -> Result<()> {
+    let result = (|| -> Result<String> {
         let r = Launch {
             id,
             pid: child.id(),
@@ -157,7 +188,7 @@ pub fn start(p: &Profile, d: &Value) -> Result<()> {
         publish(&record(p), &serde_json::to_vec(&r)?, true)?;
         fs::remove_file(&pending)?;
         q.execute("cont", json!({}))?;
-        Ok(())
+        Ok(r.id)
     })();
     if result.is_err() {
         // Still our own child handle. Never signal a PID read from disk.

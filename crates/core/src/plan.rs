@@ -241,7 +241,8 @@ impl Plan {
             "-display".into(),
             "none".into(),
             "-serial".into(),
-            format!("file:{}", escape(&p.home.join("console.log"))?),
+            // The legacy serial file backend consumes a literal path, unlike -drive or -qmp.
+            format!("file:{}", p.home.join("console.log").display()),
             "-monitor".into(),
             "none".into(),
             "-qmp".into(),

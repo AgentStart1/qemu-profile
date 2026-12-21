@@ -108,7 +108,9 @@ pub fn listeners(pid: u32) -> Result<HashSet<u16>> {
         let count = words[0] as usize;
         ensure!(count <= (words.len() - 1) / 6, "Incomplete TCP table");
         return Ok(words[1..]
-            .chunks_exact(6)
+            .as_chunks::<6>()
+            .0
+            .iter()
             .take(count)
             .filter(|r| r[5] == pid && r[1].to_ne_bytes() == [127, 0, 0, 1])
             .map(|r| u16::from_be(r[2] as u16))

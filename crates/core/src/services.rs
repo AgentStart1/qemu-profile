@@ -323,7 +323,7 @@ impl Acceptance {
                     .and_then(|r| r["instance"].as_str())
                     .filter(|s| lease::valid_hex(s, 32))
                     .context("Missing Ubuntu clone identity")?;
-                checks.push(r#"status=$(sudo cloud-init status --format=json) && printf '%s' "$status" | python3 -c "import json,sys; sys.exit(json.load(sys.stdin)['status'] != 'done')""#.into());
+                checks.push(r#"status=$(cloud-init status --format=json) && printf '%s' "$status" | python3 -c "import json,sys; sys.exit(json.load(sys.stdin)['status'] != 'done')""#.into());
                 checks.push(format!(
                     "test \"$(cloud-init query v1.instance_id)\" = {instance}"
                 ));

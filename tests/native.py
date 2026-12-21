@@ -1,0 +1,359 @@
+"""Run the extracted CLI against disposable TCG guests, with only QEMU on PATH.
+
+Python drives the test. No Python process, shell, test script or source checkout
+is needed by the programs under test. The synthetic acceptance hook exercises
+the launch transaction only. It deliberately makes no claim about an OS boot.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+import uuid
+import zipfile
+
+SUFFIX = '.exe' if os.name == 'nt' else ''
+CLI = 'qemu-profile' + SUFFIX
+GUI = 'qemu-profile-gui' + SUFFIX
+PNG = b'\x89PNG\r\n\x1a\n'
+
+
+def unpack(archive, root):
+    if archive.is_dir():
+        archive, = archive.glob('qemu-profile-*.zip')
+    digest, filename = archive.with_suffix('.zip.sha256').read_text().split()
+    assert filename == archive.name and hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+    with zipfile.ZipFile(archive) as package:
+        for info in package.infolist():
+            path = Path(info.filename)
+            assert path.parts[0] == archive.stem and '..' not in path.parts
+            assert path.suffix.lower() not in {'.qcow2', '.iso', '.raw', '.pem', '.key', '.vhdx'}
+            assert path.name not in {'known_hosts', 'owner.json', 'running.json', 'installed.json'}
+        package.extractall(root)
+    binary = root / archive.stem
+    assert (binary / 'runtime/scripts/guest-vm.py').is_file()
+    for program in (CLI, GUI):
+        (binary / program).chmod(0o755)
+    return binary
+
+
+def tools(root):
+    """Use a sanitized directory even when QEMU came from a Unix toolchain."""
+    dest = root / 'tools/bin'
+    dest.mkdir(parents=True)
+    for program in ('qemu-system-x86_64', 'qemu-img'):
+        source = Path(shutil.which(program) or program).resolve(strict=True)
+        if os.name == 'posix':
+            (dest / program).symlink_to(source)
+            continue
+        # Only native runtime dependencies and firmware, never the rest of PATH.
+        shutil.copy2(source, dest)
+        for dep in source.parent.glob('*.dll'):
+            if not (dest / dep.name).exists():
+                shutil.copy2(dep, dest)
+        for subdir in ('share/qemu', 'share/qemu/firmware', 'share', 'pc-bios', 'qemu'):
+            if program != 'qemu-system-x86_64':
+                continue
+            src = source.parent.parent / subdir if source.parent.name == 'bin' else source.parent / subdir
+            if (src / 'bios-256k.bin').is_file():
+                target = dest.parent / subdir if source.parent.name == 'bin' else dest / subdir
+                shutil.copytree(src, target, dirs_exist_ok=True)
+                break
+    return dest
+
+
+def isolated(root, search):
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(('QEMU_', 'PYTHON', 'UV_'))}
+    env.update(PATH=str(search), QEMU_PROFILE_HOME=str(root / 'lib'),
+               QEMU_GUESTS_REGISTRY_DIR=str(root / 'registry'),
+               QEMU_ALPINE_BASE_DIR=str(root / 'alpine'),
+               QEMU_PROFILE_PYTHON=str(root / 'missing/python'),
+               QEMU_BASH_BINARY=str(root / 'missing/bash'),
+               QEMU_PROFILE_JOB_LIFETIME='inherit', HOME=str(root), USERPROFILE=str(root))
+    for program in ('python', 'python3', 'uv', 'bash', 'sh', 'powershell', 'pwsh', 'ssh'):
+        assert not shutil.which(program, path=env['PATH']), program
+    return env
+
+
+def write(path, data):
+    path.write_text(json.dumps(data), encoding='utf8')
+
+
+def load(path):
+    return json.loads(path.read_bytes())
+
+
+def fixture(root, name, cli):
+    home = root / (name + ' vm,数据')
+    home.mkdir()
+    subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', home / 'disk.qcow2', '64M'], check=True)
+    with socket.socket() as s, socket.socket() as q:
+        for sock in (s, q):
+            sock.bind(('127.0.0.1', 0))
+        ssh, qmp = s.getsockname()[1], q.getsockname()[1]
+    profile = dict(name=name, os='ubuntu', graphical=True, memory=512, cpus=1, timeout=20,
+                   ssh_port=ssh, qmp_port=qmp, qemu_args=['-accel', 'tcg'], disk_size='64M',
+                   state_dir=home.name, base_image='unused', access_key='private-test-key',
+                   media_sha256='0' * 64, acceptance=[str(cli), '--version'])
+    write(home / 'installation.json', dict(os='ubuntu', arch='x86_64', ssh_user='developer',
+          graphical=True, media_sha256=profile['media_sha256'], appium_sha256=None))
+    write(home / 'installed.json', {'os': 'ubuntu'})
+    write(root / (name + '.json'), profile)
+    return home, profile
+
+
+def location(path):
+    ns = os.readlink('/proc/self/ns/pid') if os.name == 'posix' else ''
+    name = os.path.normcase(str(path.resolve()))
+    return hashlib.sha256(os.fsencode('\0'.join([socket.gethostname(), ns, name]))).hexdigest()
+
+
+@contextmanager
+def guarded(path):
+    with path.open('a+b') as guard:
+        if os.name == 'nt':
+            import msvcrt
+            guard.seek(0)
+            msvcrt.locking(guard.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def crash(home, launch):
+    """Terminate only our test process using a birth-checked kernel reference."""
+    record = load(home / 'running.json')
+    assert record['launch'] == launch and home.parent.name.startswith('qp2-')
+    pid, (_, birth) = record['pid'], record['identity']
+    if os.name == 'nt':
+        import ctypes as c
+        kernel = c.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = c.c_void_p
+        handle = c.c_void_p(kernel.OpenProcess(0x101001, 0, pid))
+        assert handle.value
+        try:
+            times = [c.c_ulonglong() for _ in range(4)]
+            assert kernel.GetProcessTimes(handle, *(c.byref(t) for t in times))
+            assert times[0].value == birth and load(home / 'running.json') == record
+            assert kernel.TerminateProcess(handle, 9)
+            assert kernel.WaitForSingleObject(handle, 10000) == 0
+        finally:
+            kernel.CloseHandle(handle)
+    else:
+        fd = os.pidfd_open(pid)
+        try:
+            stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+            assert stat[19] == birth and load(home / 'running.json') == record
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+
+
+def verify(binary, root, env):
+    standalone = root / 'standalone'
+    standalone.mkdir()
+    cli = standalone / CLI
+    shutil.copy2(binary / CLI, cli)
+
+    def call(*args, program=cli, extra=None):
+        return subprocess.run([program, *args, '--json'], capture_output=True, cwd=root,
+                              env={**env, **(extra or {})}, timeout=50)
+
+    def run(*args, **kwargs):
+        reply = call(*args, **kwargs)
+        assert reply.returncode == 0, (args, reply.stderr.decode(errors='replace'))
+        assert not reply.stderr, reply.stderr
+        return json.loads(reply.stdout)
+
+    def denied(*args):
+        reply = call(*args)
+        assert reply.returncode == 1 and not reply.stdout, (args, reply.stdout, reply.stderr)
+        err = json.loads(reply.stderr)
+        assert not err['ok'] and err['code'] and err['error'], err
+        return err['error']
+
+    def status():
+        return run('status', 'work')
+
+    def quit_vm(name, launch):
+        assert launch
+        return run('stop', name, '--force', '--if-launch', launch)
+
+    report = run('doctor')
+    assert report['qemu'] and report['imageTool'] and 'tcg' in report['accelerators']
+    assert not any(report[k] for k in ('python', 'bash', 'runtime'))
+    assert run('list', program=binary / CLI)['machines'] == []
+    assert not (standalone / 'runtime').exists()
+
+    home, profile = fixture(root, 'work', cli)
+    reg = Path(env['QEMU_GUESTS_REGISTRY_DIR'])
+    reg.mkdir(exist_ok=True)
+    vm_id = hashlib.sha256(os.path.normcase(str(home.resolve())).encode()).hexdigest()[:24]
+    original = {k: profile[k] for k in ('name', 'memory', 'cpus', 'os', 'graphical', 'ssh_port', 'qmp_port')}
+    write(reg / (vm_id + '.json'), dict(original, id=vm_id, state_dir=str(home.resolve())))
+    assert status()['id'] == vm_id and not status()['managed']
+    denied('start', 'work')
+    assert run('import', 'work.json')['id'] == vm_id
+    assert len(run('list')['machines']) == 1
+    denied('import', 'work.json')
+    assert status()['managed'] and status()['nativeLifecycle']
+    assert all(x not in json.dumps(status()) for x in ('private-test-key', 'state_dir', 'access_key'))
+    assert run('show', vm_id)['memory'] == 512
+    rev = status()['revision']
+    write(root / 'work.json', dict(profile, memory=576))
+    run('edit', vm_id, 'work.json', '--if-revision', rev)
+    denied('edit', vm_id, 'work.json', '--if-revision', rev)
+    assert status()['memory'] == 576
+    plan = run('plan', vm_id)
+    assert '-S' in plan['args'] and plan['accelerator'] == 'tcg'
+    assert plan['args'][plan['args'].index('-qmp') + 1].startswith('unix:')
+    print('PASS standalone discovery, registration, revision and plan', flush=True)
+
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', profile['ssh_port']))
+        s.listen()
+        denied('start', vm_id)
+    assert not (home / 'running.json').exists()
+    for guard in ('session.guard', 'test-environment.guard', 'stop.guard'):
+        with guarded(home / guard):
+            denied('start', vm_id)
+    reservation = home / 'dedicated.json'
+    write(reservation, {'scope': 'test-only'})
+    assert status()['occupancy'] == 'reserved' and status()['busy']
+    assert not run('status', vm_id, extra={'QEMU_GUEST_SCOPE': 'test-only'})['busy']
+    denied('start', vm_id)
+    reservation.unlink()
+    other, _ = fixture(root, 'peer', cli)
+    run('import', 'peer.json')
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            replies = list(pool.map(lambda name: call('start', name), ('work', 'work', 'peer')))
+        assert sorted(r.returncode for r in replies[:2]) == [0, 1], [r.stderr for r in replies]
+        assert replies[2].returncode == 0, replies[2].stderr
+        launched = json.loads(next(r.stdout for r in replies[:2] if not r.returncode))
+        launch = launched['launch']
+        assert launch == status()['launch'] == launched['machine']['launch']
+        assert status()['state'] == 'ready' and status()['sshStatus'] != 'ready'
+        assert status()['qmpReady'] and run('status', 'peer')['qmpReady']
+        assert load(other / 'running.json')['pid'] != status()['pid']
+        if os.name == 'posix':
+            assert os.getsid(status()['pid']) == status()['pid']
+            assert (home / '.qmp' / launch).stat().st_mode & 0o077 == 0
+        denied('health', vm_id)
+        denied('edit', vm_id, 'work.json', '--if-revision', status()['revision'])
+        denied('recover', vm_id)
+        run('screenshot', vm_id, '-o', 'screen.png')
+        assert (root / 'screen.png').read_bytes().startswith(PNG)
+        denied('screenshot', vm_id, '-o', 'screen.png')
+        assert status()['launch'] == launch
+        print('PASS real TCG, concurrent starts, persistent QMP and PNG', flush=True)
+        binding = home / 'native-launch.json'
+        old = load(binding)
+        try:
+            write(binding, dict(old, uuid=str(uuid.uuid4())))
+            assert status()['state'] == 'unknown'
+            denied('stop', vm_id, '--force', '--if-launch', launch)
+        finally:
+            write(binding, old)
+        test = home / 'test-environment.lock'
+        test.mkdir()
+        record = load(home / 'running.json')
+        owner = dict(version=1, location=location(test), pid=record['pid'], identity=record['identity'],
+                     phase='active', token=uuid.uuid4().hex, work={'kind': 'idle'})
+        try:
+            write(test / 'owner.json', owner)
+            assert status()['occupancy'] == 'leased' and status()['state'] == 'ready'
+            run('screenshot', vm_id, '-o', 'leased.png')
+            denied('stop', vm_id, '--force', '--if-launch', launch)
+            denied('recover', vm_id)
+            write(test / 'owner.json', {})
+            assert status()['occupancy'] == 'unknown'
+            denied('stop', vm_id, '--force')
+            denied('recover', vm_id)
+        finally:
+            (test / 'owner.json').unlink(missing_ok=True)
+            test.rmdir()
+        quit_vm('peer', load(other / 'running.json')['launch'])
+        assert status()['launch'] == launch
+        crash(home, launch)
+        for _ in range(50):
+            if status()['state'] == 'recovery-required':
+                break
+            time.sleep(.1)
+        assert status()['state'] == 'recovery-required'
+        denied('recover', vm_id, '--if-launch', 'a' * 32)
+        assert (home / 'running.json').exists()
+        run('recover', vm_id, '--if-launch', launch)
+        assert status()['state'] == 'stopped' and not (home / 'running.json').exists()
+        new = run('start', vm_id)['launch']
+        assert launch != new
+        denied('stop', vm_id, '--force', '--if-launch', launch)
+        assert status()['launch'] == new
+        quit_vm(vm_id, new)
+        print('PASS scope, ownership, foreign UUID, crash recovery and stale commands', flush=True)
+
+        write(root / 'work.json', dict(profile, acceptance=[str(cli), 'invalid-command'], timeout=3))
+        run('edit', vm_id, 'work.json', '--if-revision', status()['revision'])
+        assert 'acceptance' in denied('start', vm_id).lower()
+        assert status()['state'] == 'stopped'
+        assert not any((home / f).exists() for f in ('running.json', 'native-launch.json', 'session.lock'))
+        print('PASS failed acceptance rolled back', flush=True)
+
+        base = root / 'base 磁盘,1.raw'
+        with base.open('wb') as stream:
+            stream.truncate(8 * 1024**2)
+        base.chmod(0o400)
+        before = hashlib.sha256(base.read_bytes()).digest()
+        run('create', '--preset', 'disk', '--name', 'disk', '--format', 'raw', '--image', base,
+            '--accelerator', 'tcg', '--memory', '512', '--cpus', '1')
+        current = run('start', 'disk')['launch']
+        denied('clone', 'disk', 'busy')
+        quit_vm('disk', current)
+        full = run('clone', 'disk', 'full')
+        linked = run('clone', 'disk', 'linked', '--linked')
+        assert full['id'] != linked['id'] and linked['mode'] == 'linked' and full['mode'] == 'full'
+        disks = Path(env['QEMU_PROFILE_HOME']) / 'disks'
+        for name in ('full', 'linked'):
+            disk = disks / name / 'disk.qcow2'
+            info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', disk]))
+            assert ('backing-filename' in info) == (name == 'linked')
+            assert not disk.samefile(disks / 'disk/disk.qcow2')
+            assert not (disk.parent / 'launch.json').exists()
+            quit_vm(name, run('start', name)['launch'])
+        assert hashlib.sha256(base.read_bytes()).digest() == before
+        denied('clone', 'full', 'bad', '--linked')
+        denied('clone', 'disk', 'full')
+        base.chmod(0o600)
+        print('PASS raw base unchanged, private overlays, full and linked clones', flush=True)
+    except BaseException:
+        for log in root.glob('**/qemu.log'):
+            print(log.read_text(encoding='utf8', errors='replace')[-1500:])
+        raise
+    finally:
+        for item in run('list')['machines']:
+            if item['launch'] and item['pid']:
+                quit_vm(item['id'], item['launch'])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bin', type=Path, default=Path('target/release'))
+    parser.add_argument('--archive', type=Path, help='ZIP or artifacts directory with a single ZIP')
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix='qp2-') as temp:
+        root = Path(temp).resolve()
+        binary = unpack(options.archive, root) if options.archive else options.bin.resolve()
+        verify(binary, root, isolated(root, tools(root)))
+
+
+if __name__ == '__main__':
+    main()

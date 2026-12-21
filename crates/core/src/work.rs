@@ -345,7 +345,18 @@ impl Startup<'_> {
             if self.plan.ports.iter().all(|port| ports.contains(port)) && r.running(h)? {
                 match self.acceptance.run(remaining.min(Duration::from_secs(15))) {
                     Ok(()) => return Ok(()),
-                    Err(err) => last = format!("{err}"),
+                    Err(err) => {
+                        let reason = format!("{err}");
+                        if reason != last {
+                            use std::io::Write;
+                            let mut log = File::options()
+                                .append(true)
+                                .create(true)
+                                .open(h.join("qemu.log"))?;
+                            writeln!(log, "Acceptance pending · {reason}")?;
+                            last = reason;
+                        }
+                    }
                 }
             }
             thread::sleep(

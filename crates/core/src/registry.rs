@@ -28,11 +28,11 @@ pub fn current(c: &Catalog, p: &Profile) -> Result<Option<Value>> {
     );
     ensure!(
         home.is_absolute()
-            && identifier(home) == p.id
+            && identifier(&crate::profile::registry_home(home)?) == p.id
             && item["id"] == p.id
             && item["os"] == p.os
             && item["graphical"] == p.graphical
-            && ports(&item)?.first().is_some(),
+            && !ports(&item)?.is_empty(),
         "Registry identity mismatch"
     );
     Ok(Some(item))
@@ -54,7 +54,22 @@ pub fn ports(item: &Value) -> Result<Vec<u16>> {
 
 pub fn write(c: &Catalog, p: &Profile, clone: bool, stage: Option<&Path>) -> Result<()> {
     private_dir(&c.registry)?;
-    let _guard = lock(&c.registry.join("registry.guard"))?;
+    // Unrelated guests can reach this short critical section together.
+    // Only the registry writer waits. Per-VM guards still reject duplicate starts.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let _guard = loop {
+        match lock(&c.registry.join("registry.guard")) {
+            Err(e)
+                if matches!(
+                    e.downcast_ref::<std::fs::TryLockError>(),
+                    Some(std::fs::TryLockError::WouldBlock)
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            result => break result?,
+        }
+    };
     let original = current(c, p)?;
     ensure!(
         stage.is_none() || original.is_none(),

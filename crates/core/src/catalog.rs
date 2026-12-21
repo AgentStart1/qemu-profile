@@ -1,5 +1,5 @@
 use crate::profile::{AlpineNetwork, Profile, digest, identifier, resolve};
-use crate::{Document, Engine, compat, lock, native, private_dir, publish, read_text, user_home};
+use crate::{Document, Engine, compat, lock, native, private_dir, publish, user_home};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -226,7 +226,8 @@ impl Catalog {
     }
 
     fn registered(&self, path: &Path) -> Result<Entry> {
-        let r: RegistryRecord = serde_json::from_str(&read_text(path)?)?;
+        let mut r: RegistryRecord = crate::lease::read(path)?;
+        r.state_dir = crate::profile::registry_home(&r.state_dir)?;
         ensure!(
             r.state_dir.is_absolute()
                 && r.id == identifier(&r.state_dir)
@@ -565,7 +566,7 @@ impl Catalog {
         let _writer = lock(&self.root.join("catalog.lock"))?;
         let (doc, p) = self.prepare(doc, edit)?;
         let _operation = self.operation_lock(&p.id)?;
-        let _guards = if edit.is_some() && p.engine == Engine::Work && p.home.try_exists()? {
+        let _guards = if edit.is_some() && p.engine != Engine::Alpine && p.home.try_exists()? {
             let guards = crate::lease::Guards::acquire(&p.home)?;
             guards.idle(&p.home)?;
             Some(guards)

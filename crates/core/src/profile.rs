@@ -116,6 +116,14 @@ pub(crate) fn identifier(path: &Path) -> String {
     digest(text)[..24].into()
 }
 
+pub(crate) fn registry_home(path: &Path) -> Result<PathBuf> {
+    ensure!(path.is_absolute(), "Expected absolute registry directory");
+    resolve(
+        path.to_str().context("Invalid registry directory")?,
+        Path::new(""),
+    )
+}
+
 // Match normcase(realpath(state_dir)) for legacy records, even before installation.
 pub(crate) fn resolve(path: &str, base: &Path) -> Result<PathBuf> {
     ensure!(
@@ -247,6 +255,14 @@ impl Document {
         let d = &mut self.data;
         ensure!(d.is_object(), "Expected a configuration object");
         if self.engine != Engine::Alpine {
+            for name in ["qemu", "qemu_img"] {
+                if let Some(v) = d.get_mut(name) {
+                    let program = v.as_str().context("Expected executable name")?;
+                    if Path::new(program).components().count() > 1 {
+                        *v = json!(resolve(program, base)?);
+                    }
+                }
+            }
             for key in [
                 "/state_dir",
                 "/base_image",

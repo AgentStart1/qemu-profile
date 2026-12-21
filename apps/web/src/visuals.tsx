@@ -84,7 +84,7 @@ export function Wallpaper({ os }: { os: string }) {
           </g>
         )}
       </svg>
-      <Logo os={os} size={os === "alpine" ? 55 : 42} />
+      <Logo os={os} size={42} />
     </div>
   );
 }

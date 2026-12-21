@@ -39,6 +39,8 @@ import {
   Library,
   type State,
   actions,
+  byRole,
+  otherBackend,
   osName,
   primary,
   memory,
@@ -47,8 +49,10 @@ import {
   filtered,
 } from "./host";
 import { Badge, Logo, Preview } from "./visuals";
+import { BackendConnections, BackendMark, BackendRow } from "./Backends";
 import { Dialogs } from "./Dialogs";
 import "./style.css";
+import "./backends.css";
 export type Props = { host: Library; state: State };
 
 export function App({ host }: { host: Library }) {
@@ -252,7 +256,7 @@ function LibraryView({ host, state }: Props) {
     stopped: off,
     issues: total - online - off,
   };
-  const shown = filtered(state);
+  const { backends, guests } = byRole(filtered(state));
   return (
     <>
       <div className="title-row">
@@ -326,7 +330,7 @@ function LibraryView({ host, state }: Props) {
             </button>
           </div>
         </div>
-      ) : !shown.length ? (
+      ) : !backends.length && !guests.length ? (
         <div className="empty">
           <Search />
           没有符合条件的虚拟机
@@ -338,17 +342,39 @@ function LibraryView({ host, state }: Props) {
           </button>
         </div>
       ) : (
-        <div className={"machines " + layout}>
-          {shown.map((m) => (
-            <MachineCard
-              key={m.id}
-              host={host}
-              m={m}
-              job={state.jobs[m.id]}
-              list={layout === "list"}
-            />
-          ))}
-        </div>
+        <>
+          {backends.length > 0 && (
+            <section className="backend-group" aria-label="容器后端">
+              <div className="group-heading">
+                <h2>容器后端</h2>
+                <small>同一时间只能运行一个后端</small>
+              </div>
+              {backends.map((m) => (
+                <BackendRow key={m.id} host={host} state={state} m={m} />
+              ))}
+            </section>
+          )}
+          {guests.length > 0 && (
+            <section aria-label="工作虚拟机">
+              {backends.length > 0 && (
+                <div className="group-heading">
+                  <h2>工作虚拟机</h2>
+                </div>
+              )}
+              <div className={"machines " + layout}>
+                {guests.map((m) => (
+                  <MachineCard
+                    key={m.id}
+                    host={host}
+                    m={m}
+                    job={state.jobs[m.id]}
+                    list={layout === "list"}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+        </>
       )}
     </>
   );
@@ -469,6 +495,8 @@ function MachineCard({
 function Details({ host, state, m }: Props & { m: Machine }) {
   const action = primary(m);
   const job = state.jobs[m.id];
+  const backend = m.engine === "alpine";
+  const other = otherBackend(state, m);
   return (
     <>
       <button className="back" onClick={() => host.nav("library")}>
@@ -476,9 +504,15 @@ function Details({ host, state, m }: Props & { m: Machine }) {
         返回虚拟机
       </button>
       <div className="title-row wrap">
-        <div className="line">
-          <h1>{m.name}</h1>
-          <Badge m={m} job={job} />
+        <div className="line detail-identity">
+          {backend && <BackendMark />}
+          <div>
+            {backend && <small>容器后端 · Alpine Linux</small>}
+            <div className="line">
+              <h1>{m.name}</h1>
+              <Badge m={m} job={job} />
+            </div>
+          </div>
         </div>
         <div className="line wrap">
           {m.managed ? (
@@ -503,7 +537,7 @@ function Details({ host, state, m }: Props & { m: Machine }) {
               )}
               <button
                 className="btn primary"
-                disabled={!!job || unsafeState(m)}
+                disabled={!!job || !!other || unsafeState(m)}
                 onClick={() => host.confirm(m, action)}
               >
                 {action === "stop" ? <Power size={15} /> : <Play size={15} />}
@@ -530,34 +564,62 @@ function Details({ host, state, m }: Props & { m: Machine }) {
       </div>
       {!m.managed && (
         <p className="hint">
-          此实例由本机注册表发现。导入相同状态目录的原配置后即可管理，无需重装。
+          {backend
+            ? "已发现本机的 Alpine Docker 后端。关联同名的原配置后即可管理，已有磁盘会保留。"
+            : "此实例由本机注册表发现。导入相同状态目录的原配置后即可管理，无需重装。"}
         </p>
+      )}
+      {other && (
+        <Notice
+          text={other.name + " 正在占用容器后端。待它停止后才能启用当前配置。"}
+        />
       )}
       {m.warnings.map((w) => (
         <Notice key={w} text={w} />
       ))}
       <div className="details-layout">
-        <div className="panel screen">
-          <div className="panel-head">
-            <Monitor size={17} />
-            虚拟机画面<small>只读</small>
+        {backend ? (
+          <BackendConnections host={host} m={m} />
+        ) : (
+          <div className="panel screen">
+            <div className="panel-head">
+              <Monitor size={17} />
+              虚拟机画面<small>只读</small>
+            </div>
+            <Preview m={m} host={host} large />
           </div>
-          <Preview m={m} host={host} large />
-        </div>
+        )}
         <div className="panel">
           <div className="panel-head">
             <Cpu size={17} />
-            硬件与状态
+            {backend ? "虚拟机资源" : "硬件与状态"}
           </div>
           <dl>
             {[
-              ["客户机", osName(m.os)],
-              ["处理器", m.cpus + " vCPU"],
-              ["内存", memory(m.memory)],
-              ["磁盘", m.diskPresent ? "已就绪" : "未创建"],
-              ["加速器", m.accelerator?.toUpperCase() ?? "未知"],
+              ["客户机", backend ? "Alpine Linux" : osName(m.os)],
+              [
+                backend && !m.managed ? "默认处理器" : "处理器",
+                m.cpus + " vCPU",
+              ],
+              [backend && !m.managed ? "默认内存" : "内存", memory(m.memory)],
+              [
+                "磁盘",
+                m.diskPresent
+                  ? backend && m.managed && m.diskSize
+                    ? m.diskSize
+                    : "已就绪"
+                  : "未创建",
+              ],
+              [
+                backend && m.accelerator === "auto" ? "加速策略" : "加速器",
+                m.accelerator === "auto"
+                  ? "自动"
+                  : (m.accelerator?.toUpperCase() ?? "未知"),
+              ],
               ["进程", m.pid ?? "—"],
-              ["任务占用", m.busy ? "使用中" : "无活动租约"],
+              backend
+                ? ["后端操作", job ?? (m.busy ? "进行中" : "无")]
+                : ["任务占用", m.busy ? "使用中" : "无活动租约"],
               ["管理方式", m.managed ? "本地配置" : "只读发现"],
             ].map(([k, v]) => (
               <div key={k}>
@@ -568,36 +630,42 @@ function Details({ host, state, m }: Props & { m: Machine }) {
           </dl>
         </div>
       </div>
-      <div className="panel services">
-        <div className="panel-head">
-          <Activity size={17} />
-          服务与连接
-          {m.diskPresent && m.engine !== "alpine" && (
-            <button className="text" onClick={() => void host.showLog(m)}>
-              <FileText />
-              查看日志
-            </button>
-          )}
+      {backend ? (
+        <div className="backend-footer">
+          <small>
+            此虚拟机为 Docker 和 Testcontainers
+            提供服务。同一时间只能运行一个容器后端。
+          </small>
+          <small className="mono">ID · {m.id}</small>
         </div>
-        <div className="service-row">
-          {m.sshPort && <Service name="SSH" port={m.sshPort} ok={m.sshReady} />}
-          {m.servicePort && (
-            <Service
-              name={m.os === "alpine" ? "Docker" : "Appium"}
-              port={m.servicePort}
-              ok={m.serviceReady}
-            />
-          )}
-          {m.engine !== "alpine" && (
+      ) : (
+        <div className="panel services">
+          <div className="panel-head">
+            <Activity size={17} />
+            服务与连接
+            {m.diskPresent && (
+              <button className="text" onClick={() => void host.showLog(m)}>
+                <FileText />
+                查看日志
+              </button>
+            )}
+          </div>
+          <div className="service-row">
+            {m.sshPort && (
+              <Service name="SSH" port={m.sshPort} ok={m.sshReady} />
+            )}
+            {m.servicePort && (
+              <Service name="Appium" port={m.servicePort} ok={m.serviceReady} />
+            )}
             <Service
               name="QMP"
               port={m.qmpPort}
               ok={m.screenAvailable ? true : null}
             />
-          )}
-          <small className="mono">ID · {m.id}</small>
+            <small className="mono">ID · {m.id}</small>
+          </div>
         </div>
-      </div>
+      )}
     </>
   );
 }
@@ -627,38 +695,58 @@ const descriptions: Record<string, string> = {
   "ubuntu-virgl-whpx": "OpenGL 图形加速 · WHPX",
   "macos-kvm": "Intel 客户机 · Linux",
   "macos-reims-whpx": "Intel 客户机 · Windows",
-  alpine: "Docker 与 Testcontainers",
+  alpine: "为本机提供 Docker API 和 Testcontainers 运行环境",
   disk: "已有磁盘、ISO 或空白磁盘",
 };
 const platform = (p: Preset) => p.id.split("-")[0];
 export function Presets({ host, state }: Props) {
+  const { backends, guests } = byRole(state.presets);
+  const option = (p: Preset) => {
+    const supported = !p.host || p.host === state.env?.platform;
+    return (
+      <button
+        key={p.id}
+        className={p.engine === "alpine" ? "preset backend-preset" : "preset"}
+        disabled={!supported || !!state.working}
+        onClick={() => void host.create(p)}
+      >
+        {p.engine === "alpine" ? (
+          <BackendMark />
+        ) : (
+          <div className={"os-icon " + platform(p)}>
+            <Logo os={platform(p)} size={23} />
+          </div>
+        )}
+        <div>
+          <b>{p.label}</b>
+          <small>
+            {supported ? descriptions[p.id] : "仅支持 " + p.host + " 宿主机"}
+          </small>
+        </div>
+        <ChevronRight size={15} />
+      </button>
+    );
+  };
   return (
-    <div className="preset-grid">
-      {state.presets.map((p) => {
-        const supported = !p.host || p.host === state.env?.platform;
-        return (
-          <button
-            key={p.id}
-            className="preset"
-            disabled={!supported || !!state.working}
-            onClick={() => void host.create(p)}
-          >
-            <div className={"os-icon " + platform(p)}>
-              <Logo os={platform(p)} size={23} />
-            </div>
-            <div>
-              <b>{p.label}</b>
-              <small>
-                {supported
-                  ? descriptions[p.id]
-                  : "仅支持 " + p.host + " 宿主机"}
-              </small>
-            </div>
-            <ChevronRight size={15} />
-          </button>
-        );
-      })}
-    </div>
+    <>
+      {guests.length > 0 && (
+        <section aria-label="工作虚拟机预设">
+          <div className="group-heading">
+            <h3>工作虚拟机</h3>
+          </div>
+          <div className="preset-grid">{guests.map(option)}</div>
+        </section>
+      )}
+      {backends.length > 0 && (
+        <section className="backend-presets" aria-label="容器后端预设">
+          <div className="group-heading">
+            <h3>容器后端</h3>
+            <small>同一时间只能运行一个后端</small>
+          </div>
+          {backends.map(option)}
+        </section>
+      )}
+    </>
   );
 }
 function Environment({ host, state: { env } }: Props) {

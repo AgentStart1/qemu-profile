@@ -47,6 +47,36 @@ export const primary = (m: Machine): Action =>
       : "start";
 export const unsafeState = (m: Machine) =>
   m.busy || !["stopped", "ready", "running", "paused"].includes(m.state);
+
+export const byRole = <T extends Pick<Machine, "engine">>(
+  items: readonly T[],
+) => ({
+  backends: items.filter((item) => item.engine === "alpine"),
+  guests: items.filter((item) => item.engine !== "alpine"),
+});
+
+// Alpine profiles share an exclusive runtime. The launcher still owns the lock.
+export function otherBackend(state: State, m: Machine) {
+  if (m.engine !== "alpine" || running(m)) return;
+  return state.report.machines.find(
+    (item) =>
+      item.engine === "alpine" &&
+      item.id !== m.id &&
+      (running(item) || state.jobs[item.id]),
+  );
+}
+
+export const backendAddress = (port: number, docker = false) =>
+  (docker ? "tcp://" : "") + "127.0.0.1:" + port;
+
+export const portStatus = (connected: boolean | null, docker: boolean) =>
+  connected === true
+    ? docker
+      ? "端口可连接"
+      : "已响应"
+    : connected === false
+      ? "未响应"
+      : "未探测";
 type Tab = "library" | "presets" | "settings";
 type Filter = "all" | "running" | "stopped" | "issues";
 export type Editor = Readonly<{
@@ -103,8 +133,10 @@ const initial: State = {
 export const filtered = (state: State) =>
   state.report.machines.filter((m) => {
     const query = state.query.trim().toLowerCase();
+    const role =
+      m.engine === "alpine" ? " 容器后端 testcontainers" : " 工作虚拟机";
     return (
-      (m.name + " " + osName(m.os)).toLowerCase().includes(query) &&
+      (m.name + " " + osName(m.os) + role).toLowerCase().includes(query) &&
       (state.filter === "all" ||
         (state.filter === "running" && running(m)) ||
         (state.filter === "stopped" && m.state === "stopped") ||
@@ -246,7 +278,8 @@ export class Library extends Store<State> {
       const names = this.getSnapshot().report.machines.map((m) =>
         m.name.toLowerCase(),
       );
-      let name = preset.id === "alpine" ? "alpine-docker" : preset.id + "-dev";
+      let name =
+        preset.engine === "alpine" ? "alpine-docker" : preset.id + "-dev";
       const prefix = name;
       for (let i = 2; names.includes(name); i++) name = prefix + "-" + i;
       return this.editor(await this.api.draft(preset.id, name), preset.label);
@@ -368,7 +401,12 @@ export class Library extends Store<State> {
       this.notify("配置已保存");
       await this.refresh();
       const m = this.getSnapshot().report.machines.find((vm) => vm.id === id);
-      if (launch && m && m.state === "stopped")
+      if (
+        launch &&
+        m &&
+        m.state === "stopped" &&
+        !otherBackend(this.getSnapshot(), m)
+      )
         return {
           kind: "confirm",
           machine: m,
@@ -397,6 +435,7 @@ export class Library extends Store<State> {
     if (modal?.kind !== "confirm") return;
     const { machine: m, action, requirements } = modal;
     if (this.getSnapshot().jobs[m.id]) return;
+    if (otherBackend(this.getSnapshot(), m)) return;
     this.dismiss();
     this.patch({
       jobs: { ...this.getSnapshot().jobs, [m.id]: actions[action] + "中" },
@@ -424,6 +463,15 @@ export class Library extends Store<State> {
       if (await this.api.saveFrame(png)) this.notify("截图已保存");
     } catch (e) {
       if (!this.closed) this.patch({ error: String(e) });
+    }
+  }
+  async copyAddress(address: string) {
+    try {
+      await this.api.copyAddress(address);
+      this.notify("连接地址已复制");
+    } catch {
+      if (!this.closed)
+        this.patch({ error: "无法访问剪贴板，请选中地址手动复制。" });
     }
   }
 }

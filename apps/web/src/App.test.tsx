@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, afterEach, vi, it, expect } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "./App";
 import { Library } from "./host";
@@ -65,4 +65,126 @@ it("imports through the form, previews the preserved extensions and saves only o
   expect(save).toHaveBeenCalledExactlyOnceWith(doc, null);
   expect(execute).not.toHaveBeenCalled();
   host.close();
+});
+
+const backend: Machine = {
+  id: "container-vm",
+  name: "build-runner",
+  engine: "alpine",
+  os: "alpine",
+  cpus: 2,
+  memory: 4096,
+  state: "running",
+  graphical: false,
+  managed: true,
+  diskPresent: true,
+  screenAvailable: false,
+  sshPort: 2234,
+  servicePort: 2391,
+  qmpPort: null,
+  sshReady: false,
+  serviceReady: true,
+  diskSize: "20G",
+  pid: 42,
+  busy: false,
+  dedicated: false,
+  accelerator: "tcg",
+  launch: "launch",
+  revision: "rev",
+  warnings: [],
+  alpineNetwork: {
+    testcontainersStart: 32000,
+    testcontainersEnd: 32127,
+    forwards: [[8181, 80]],
+  },
+};
+
+function display(machines: Machine[]) {
+  const api = {
+    environment: async () => [null, []],
+    report: async () => ({ machines, warnings: [] }),
+    screen: vi.fn(),
+    execute: vi.fn(),
+    copyAddress: vi.fn().mockResolvedValue(undefined),
+  };
+  const host = new Library(api as unknown as Api);
+  render(<App host={host} />);
+  return { user: userEvent.setup(), host, api };
+}
+
+it("groups by engine in both layouts and filters both sections together", async () => {
+  const guest: Machine = {
+    ...backend,
+    name: "alpine-docker",
+    id: "guest",
+    state: "stopped",
+    os: "ubuntu",
+    engine: "work",
+    alpineNetwork: undefined,
+  };
+  const { user } = display([guest, backend]);
+  const group = () => screen.getByRole("region", { name: "容器后端" });
+  await screen.findByText("build-runner");
+  expect(within(group()).getByText("build-runner")).toBeTruthy();
+  expect(
+    within(screen.getByRole("region", { name: "工作虚拟机" })).getByText(
+      "alpine-docker",
+    ),
+  ).toBeTruthy();
+  await user.click(screen.getByTitle("列表视图"));
+  expect(within(group()).getByText("127.0.0.1:2391")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /已停止/ }));
+  expect(screen.queryByRole("region", { name: "容器后端" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /全部/ }));
+  await user.type(screen.getByRole("searchbox"), "Testcontainers");
+  expect(screen.queryByRole("region", { name: "工作虚拟机" })).toBeNull();
+  expect(within(group()).getAllByRole("article")).toHaveLength(1);
+});
+
+it("shows Docker and SSH separately, copies configured addresses and warns before shutdown", async () => {
+  const { user, api } = display([backend]);
+  await user.click(await screen.findByRole("button", { name: "管理后端" }));
+  expect(screen.queryByText("虚拟机画面")).toBeNull();
+  expect(screen.getByText("端口可连接")).toBeTruthy();
+  expect(screen.getByText("未响应")).toBeTruthy();
+  expect(screen.getByText("32000 – 32127")).toBeTruthy();
+  expect(screen.getByTitle("本机 8181 → 客户机 80")).toBeTruthy();
+  await user.click(screen.getByTitle("复制 Docker API 地址"));
+  await user.click(screen.getByTitle("复制 SSH 地址"));
+  expect(api.copyAddress.mock.calls).toEqual([
+    ["tcp://127.0.0.1:2391"],
+    ["127.0.0.1:2234"],
+  ]);
+  expect(api.screen).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", { name: "关机" }));
+  expect(screen.getByText(/中断该后端上的容器/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "取消" }));
+  expect(api.execute).not.toHaveBeenCalled();
+});
+
+it("keeps discovered backends read-only and respects their exclusive runtime even when filtered out", async () => {
+  const readonly = { ...backend, managed: false, alpineNetwork: undefined };
+  const standby = {
+    ...backend,
+    name: "standby",
+    id: "standby",
+    state: "stopped" as const,
+  };
+  const { user, api } = display([readonly, standby]);
+  await user.click(await screen.findByRole("button", { name: "查看后端" }));
+  expect(screen.getByText("关联已有配置")).toBeTruthy();
+  expect(screen.getByText("默认端口")).toBeTruthy();
+  expect(screen.queryByText("Testcontainers 端口池")).toBeNull();
+  expect(screen.queryByRole("button", { name: "关机" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "返回虚拟机" }));
+  await user.type(screen.getByRole("searchbox"), "standby");
+  expect(screen.getByText("build-runner 占用中")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "启动" }).hasAttribute("disabled"),
+  ).toBe(true);
+  await user.click(screen.getByRole("button", { name: "管理后端" }));
+  expect(
+    screen.getByRole("button", { name: "启动" }).hasAttribute("disabled"),
+  ).toBe(true);
+  expect(api.execute).not.toHaveBeenCalled();
 });

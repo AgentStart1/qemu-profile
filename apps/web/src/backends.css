@@ -1,0 +1,245 @@
+.group-heading {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.group-heading h2 {
+  font-size: 16px;
+}
+.group-heading small {
+  color: #70798c;
+}
+.backend-group {
+  container-type: inline-size;
+  margin-bottom: 26px;
+}
+.backend-row,
+.preset.backend-preset {
+  background: linear-gradient(105deg, #eaf5ff, #f7fbff 28%, white 55%);
+  border: 1px solid #d5e4f5;
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+.backend-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns:
+    minmax(0, 1.85fr) minmax(180px, 1fr) minmax(142px, 1fr)
+    auto;
+  padding: 19px 20px;
+  gap: 19px;
+}
+.backend-row + .backend-row {
+  margin-top: 10px;
+}
+.backend-identity,
+.detail-identity {
+  min-width: 0;
+  gap: 14px;
+}
+.backend-identity .line {
+  gap: 8px;
+}
+.backend-identity small {
+  display: block;
+  margin-top: 4px;
+  color: #566d89;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.backend-identity small svg {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.backend-mark {
+  background:
+    radial-gradient(ellipse at 95% 0%, #50c1fd, transparent 65%),
+    linear-gradient(120deg, #148df6, #1763d9);
+  display: inline-grid;
+  place-items: center;
+  border-radius: 13px;
+  width: 50px;
+  height: 50px;
+  flex: none;
+  color: #fff;
+  box-shadow:
+    0 3px 6px #1764cf1a,
+    inset 0 1px 1px #ffffff47;
+}
+.backend-actions {
+  gap: 17px;
+}
+.backend-actions .btn {
+  gap: 5px;
+  padding: 0 10px 0 13px;
+}
+.backend-presets {
+  margin-top: 22px;
+}
+.backend-preset {
+  width: 100%;
+  min-height: 84px;
+}
+.backend-preset .backend-mark {
+  height: 44px;
+  width: 44px;
+}
+.backend-preset b {
+  color: #145fae;
+}
+.backend-preset small {
+  color: #556b83;
+}
+.detail-identity small {
+  display: block;
+  color: #4a6690;
+}
+.detail-identity .line {
+  min-width: 0;
+}
+.endpoint {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-width: 0;
+}
+.endpoint-label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.endpoint-label span {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.endpoint-label .positive {
+  color: #087d57;
+}
+.endpoint-label .offline {
+  color: #ac5b07;
+}
+.endpoint-label i {
+  width: 6px;
+  height: 6px;
+}
+.endpoint-label .positive i {
+  background: #17b57f;
+}
+.endpoint-label .offline i {
+  background: #e09735;
+}
+.endpoint code,
+.backend-network code {
+  display: block;
+  font:
+    13px/1.5 Consolas,
+    "Cascadia Mono",
+    monospace;
+  user-select: text;
+  color: #344963;
+}
+.endpoint code {
+  margin-top: 4px;
+}
+.endpoint.compact {
+  border-left: 1px solid #e1e9f3;
+  padding-left: clamp(14px, 1.7vw, 28px);
+}
+.endpoint.compact code {
+  color: #5b6980;
+}
+.backend-services .endpoint {
+  padding-block: 16px;
+}
+.backend-services .endpoint + .endpoint {
+  border-top: 1px solid #edf0f5;
+}
+.endpoint > svg {
+  color: #647c9c;
+}
+.endpoint .icon {
+  margin-left: auto;
+}
+.backend-network {
+  border-top: 1px solid var(--border);
+  padding: 16px 0 2px;
+}
+.port-line {
+  margin-top: 12px;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: #52627a;
+}
+.port-line span {
+  flex-shrink: 0;
+}
+.port-line small {
+  display: block;
+  font-size: 11px;
+}
+.forwards {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 7px;
+}
+.forwards code {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  border-radius: 5px;
+  background: #f2f5fa;
+  padding: 4px 7px;
+}
+.forwards svg {
+  color: #798ba4;
+}
+.backend-note {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 16px 0 0;
+}
+.backend-footer {
+  margin-top: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+}
+@container (max-width: 840px) {
+  .backend-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 15px;
+    padding: 16px;
+  }
+  .backend-actions {
+    grid-row: 1;
+    grid-column: 2;
+    justify-self: end;
+  }
+  .endpoint.compact {
+    padding-left: 0;
+    border: 0;
+  }
+  .endpoint.compact > div {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 10px;
+    align-items: center;
+  }
+  .endpoint.compact code {
+    margin: 0;
+  }
+}

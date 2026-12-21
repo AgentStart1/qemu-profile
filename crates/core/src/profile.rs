@@ -74,6 +74,15 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
+/// Configured TCP forwarding, independent of whether the backend is running.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AlpineNetwork {
+    pub testcontainers_start: u16,
+    pub testcontainers_end: u16,
+    pub forwards: Vec<(u16, u16)>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Profile {
     pub id: String,
@@ -87,6 +96,7 @@ pub(crate) struct Profile {
     pub ssh: Option<u16>,
     pub qmp: Option<u16>,
     pub service: Option<u16>,
+    pub alpine_network: Option<AlpineNetwork>,
     pub disk_size: Option<String>,
     pub accelerator: Option<String>,
     pub warnings: Vec<String>,
@@ -356,6 +366,7 @@ impl Catalog {
             ssh: None,
             qmp: None,
             service: None,
+            alpine_network: None,
             accelerator: None,
             disk_size: None,
             warnings: vec![],
@@ -393,6 +404,7 @@ impl Catalog {
                 };
                 ensure!(reserved.insert(v), "Conflicting gvproxy port {v}");
             }
+            let mut forwards = Vec::new();
             for rule in d["PORT_FORWARD"]
                 .as_str()
                 .unwrap_or("")
@@ -401,10 +413,12 @@ impl Catalog {
             {
                 let (from, to) = rule.split_once(':').context("Use host:guest port pairs")?;
                 let from = from.parse::<u16>().context("Invalid forwarded port")?;
+                let to = to.parse::<u16>().context("Invalid forwarded port")?;
                 ensure!(
-                    from != 0 && to.parse::<u16>().is_ok_and(|v| v > 0) && reserved.insert(from),
+                    from != 0 && to > 0 && reserved.insert(from),
                     "Invalid or repeated forwarded port {from}"
                 );
+                forwards.push((from, to));
             }
             let start = n("TESTCONTAINERS_PORT_START", 65535)?;
             let end = if d["TESTCONTAINERS_PORT_END"] == "auto" {
@@ -422,6 +436,11 @@ impl Catalog {
                 start <= end && end <= 65535,
                 "Invalid Testcontainers port range"
             );
+            p.alpine_network = Some(AlpineNetwork {
+                testcontainers_start: start as u16,
+                testcontainers_end: end as u16,
+                forwards,
+            });
         } else {
             p.os = field(d, "os")?.to_owned();
             if d.get("cpus").is_some() {

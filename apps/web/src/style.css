@@ -479,11 +479,6 @@ header {
     radial-gradient(ellipse at 66% -40%, #ffa350, transparent 65%),
     linear-gradient(135deg, #9b244b, #ee5523 54%, #e87229 80%, #ff8c4e);
 }
-.wallpaper.alpine {
-  background:
-    radial-gradient(ellipse at 80% 6%, #33c7c0, transparent 50%),
-    linear-gradient(117deg, #0d577c, #139bac);
-}
 .wallpaper.disk {
   background:
     radial-gradient(ellipse at 76% -40%, #999ef4, transparent 60%),
@@ -842,10 +837,6 @@ pre {
 .os-icon.macos {
   color: #444157;
   background: #f1f1f9;
-}
-.os-icon.alpine {
-  color: #088aa4;
-  background: #e0f5f8;
 }
 .env .panel-head {
   padding: 4px 0 15px;

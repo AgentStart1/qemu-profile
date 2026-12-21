@@ -27,6 +27,11 @@ export type Machine = Readonly<{
   screenAvailable: boolean;
   sshPort: number | null;
   servicePort: number | null;
+  alpineNetwork?: Readonly<{
+    testcontainersStart: number;
+    testcontainersEnd: number;
+    forwards: readonly (readonly [number, number])[];
+  }>;
   qmpPort: number | null;
   sshReady: boolean | null;
   serviceReady: boolean | null;
@@ -86,6 +91,7 @@ export type Api = {
   saveFrame(png: string): Promise<boolean>;
   hash(path: string): Promise<string>;
   log(id: string): Promise<string>;
+  copyAddress(address: string): Promise<void>;
 };
 
 const filters: Record<PickKind, string[]> = {
@@ -123,4 +129,5 @@ export const desktop: Api = {
   saveFrame: (png) => invoke("save_frame", { png }),
   hash: (path) => invoke("hash_media", { path }),
   log: (id) => invoke("log_tail", { id }),
+  copyAddress: (address) => navigator.clipboard.writeText(address),
 };

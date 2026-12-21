@@ -14,6 +14,7 @@ import {
   type Editor,
   type State,
   memory,
+  otherBackend,
   osName,
   primary,
 } from "./host";
@@ -43,6 +44,7 @@ export function Dialogs({
           ? actions[modal.action] + " " + modal.machine.name
           : modal.title + " · QEMU 日志";
   const confirm = modal.kind === "confirm" && modal;
+  const blocker = confirm && otherBackend(state, confirm.machine);
   return (
     <dialog
       aria-labelledby="title"
@@ -66,7 +68,7 @@ export function Dialogs({
       </div>
       {modal.kind === "choose" && (
         <div className="dialog-body">
-          <p>选择系统或直接使用已有磁盘。保存配置不会启动虚拟机。</p>
+          <p>可创建工作虚拟机或容器后端。保存配置不会启动虚拟机。</p>
           <Presets host={host} state={state} />
         </div>
       )}
@@ -78,18 +80,24 @@ export function Dialogs({
       )}
       {confirm && (
         <div className="dialog-body">
+          {blocker && (
+            <Notice
+              text={blocker.name + " 正在占用容器后端。请先停止该后端。"}
+            />
+          )}
           <p>
-            {
-              {
-                start:
-                  "将使用本地配置启动虚拟机。请确认配置中的镜像、程序和启动参数可信。",
-                install:
-                  "将创建磁盘并进行安装。请确认镜像、校验值与初始化脚本可信。此过程可能需要较长时间。",
-                stop: "将请求客户机正常关机。请先保存工作。",
-                restart: "将先正常关机，确认进程退出后再启动。",
-                quit: "将立即结束虚拟机，未保存的更改可能丢失。仅在正常关机无效时使用。",
-              }[confirm.action]
-            }
+            {confirm.machine.engine === "alpine" &&
+            ["stop", "restart"].includes(confirm.action)
+              ? "这会中断该后端上的容器和 Testcontainers 任务。请确认没有其他任务正在使用它。"
+              : {
+                  start:
+                    "将使用本地配置启动虚拟机。请确认配置中的镜像、程序和启动参数可信。",
+                  install:
+                    "将创建磁盘并进行安装。请确认镜像、校验值与初始化脚本可信。此过程可能需要较长时间。",
+                  stop: "将请求客户机正常关机。请先保存工作。",
+                  restart: "将先正常关机，确认进程退出后再启动。",
+                  quit: "将立即结束虚拟机，未保存的更改可能丢失。仅在正常关机无效时使用。",
+                }[confirm.action]}
           </p>
           {confirm.machine.engine === "work" &&
             ["install", "start"].includes(confirm.action) && (
@@ -122,7 +130,7 @@ export function Dialogs({
             className={
               "btn primary " + (confirm.action === "quit" ? "destructive" : "")
             }
-            disabled={!!working}
+            disabled={!!working || !!blocker}
             onClick={() => void host.execute()}
           >
             确认{actions[confirm.action]}
@@ -140,6 +148,7 @@ type EditProps = Props & { e: Editor };
 function EditorFooter({ host, state, e }: EditProps) {
   const busy = !!state.working;
   const m = e.review;
+  const blocker = m && otherBackend(state, m);
   return (
     <footer>
       <button
@@ -164,7 +173,7 @@ function EditorFooter({ host, state, e }: EditProps) {
         </button>
       ) : (
         <>
-          {!e.edit && !m.diskPresent && (
+          {!e.edit && !m.diskPresent && !blocker && (
             <button
               className="btn"
               disabled={busy}
@@ -196,6 +205,7 @@ function EditorPage({ host, state, e }: EditProps) {
           {[
             ["名称", m.name],
             ["系统", osName(m.os)],
+            ["用途", m.engine === "alpine" ? "容器后端" : null],
             [
               "硬件",
               m.cpus +
@@ -213,6 +223,15 @@ function EditorPage({ host, state, e }: EditProps) {
                   : m.diskSize,
             ],
             ["SSH", m.sshPort],
+            ["Docker API", m.engine === "alpine" ? m.servicePort : null],
+            [
+              "Testcontainers 端口池",
+              m.alpineNetwork
+                ? m.alpineNetwork.testcontainersStart +
+                  " – " +
+                  m.alpineNetwork.testcontainersEnd
+                : null,
+            ],
             ["QMP", m.qmpPort],
             ["状态目录", e.doc.data.state_dir],
           ].map(([k, v]) =>
@@ -236,7 +255,9 @@ function EditorPage({ host, state, e }: EditProps) {
   return (
     <div className="dialog-body">
       <div className="editor-tools">
-        <span>基本设置</span>
+        <span>
+          {e.doc.engine === "alpine" ? "容器后端 · Alpine Linux" : "基本设置"}
+        </span>
         <button
           className="text"
           disabled={!!state.working}
@@ -432,7 +453,7 @@ function Fields({ host, e }: EditProps) {
       )}
       {!disk && (
         <>
-          <h3>网络与服务</h3>
+          <h3>{alpine ? "后端连接" : "网络与服务"}</h3>
           {input("SSH 端口", alpine ? "SSH_PORT" : "ssh_port", {
             numeric: true,
           })}
@@ -442,7 +463,24 @@ function Fields({ host, e }: EditProps) {
             Boolean(d.graphical ?? d.os === "windows") &&
             input("QMP 端口", "qmp_port", { numeric: true })}
           {work && input("SSH 密钥路径", "access_key", { file: "key" })}
-          {alpine && input("端口映射", "PORT_FORWARD", { wide: true })}
+          {alpine && (
+            <>
+              {input("端口映射（本机 → 客户机）", "PORT_FORWARD", {
+                wide: true,
+                placeholder: "8080:80,3000:3000",
+              })}
+              <h3>Testcontainers 端口池</h3>
+              {input("起始端口", "TESTCONTAINERS_PORT_START", {
+                numeric: true,
+              })}
+              {input("结束端口", "TESTCONTAINERS_PORT_END", {
+                placeholder: "auto",
+              })}
+              <small className="wide">
+                结束端口填 auto 时，从起始端口连续分配 128 个端口。
+              </small>
+            </>
+          )}
         </>
       )}
     </div>

@@ -1,4 +1,4 @@
-use crate::profile::{Profile, digest, identifier, resolve};
+use crate::profile::{AlpineNetwork, Profile, digest, identifier, resolve};
 use crate::{Document, Engine, compat, lock, native, private_dir, publish, read_text, user_home};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -76,6 +76,8 @@ pub struct Machine {
     pub memory: u32,
     pub ssh_port: Option<u16>,
     pub service_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpine_network: Option<AlpineNetwork>,
     pub qmp_port: Option<u16>,
     pub disk_size: Option<String>,
     pub disk_present: bool,
@@ -131,6 +133,12 @@ impl Entry {
             memory: p.memory,
             ssh_port: p.ssh,
             service_port: p.service,
+            // Discovery alone only knows the default ports, not the original profile.
+            alpine_network: self
+                .document
+                .as_ref()
+                .and(p.alpine_network.as_ref())
+                .cloned(),
             qmp_port: p.qmp,
             disk_size: p.disk_size.clone(),
             disk_present: p.home.join("disk.qcow2").is_file(),
@@ -210,6 +218,7 @@ impl Catalog {
                 ssh: Some(r.ssh_port),
                 qmp: r.qmp_port,
                 service: r.appium_port,
+                alpine_network: None,
                 disk_size: None,
                 accelerator: None,
                 warnings: vec![],

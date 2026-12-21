@@ -9,7 +9,7 @@ mod qmp;
 
 pub use catalog::{Catalog, Dashboard, Live, Machine, Phase};
 pub use lifecycle::{Action, Request};
-pub use profile::{Document, Engine, PRESETS, Preset, checksum};
+pub use profile::{AlpineNetwork, Document, Engine, PRESETS, Preset, checksum};
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;

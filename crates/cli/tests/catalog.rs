@@ -94,6 +94,36 @@ fn alpine_import_rejects_shell_expansion_and_unknown_controls() {
 }
 
 #[test]
+fn alpine_network_uses_the_validated_profile_and_never_guesses_forwarding_on_discovery() {
+    let lab = Lab::new();
+    fs::create_dir_all(lab.c.alpine.join("vms/alpine-docker")).unwrap();
+    let discovered = lab.ok(&["list", "--json"]);
+    let machine = &discovered["machines"][0];
+    assert_eq!(machine["engine"], "alpine");
+    assert!(machine.get("alpineNetwork").is_none());
+
+    let mut d = lab.c.draft("alpine", "containers").unwrap();
+    d.data["PORT_FORWARD"] = json!("8011:80,8033:443");
+    d.data["TESTCONTAINERS_PORT_START"] = json!("25000");
+    d.data["TESTCONTAINERS_PORT_END"] = json!("auto");
+    let preview = serde_json::to_value(lab.c.preview(d.clone(), None).unwrap()).unwrap();
+    assert_eq!(
+        preview["alpineNetwork"],
+        json!({
+            "testcontainersStart": 25000, "testcontainersEnd": 25127,
+            "forwards": [[8011, 80], [8033, 443]]
+        })
+    );
+    d.data["TESTCONTAINERS_PORT_END"] = json!("25007");
+    d.data["PORT_FORWARD"] = json!("");
+    lab.c.save(d, None).unwrap();
+    let managed = lab.ok(&["status", "containers"]);
+    assert_eq!(managed["alpineNetwork"]["testcontainersEnd"], 25007);
+    assert_eq!(managed["alpineNetwork"]["forwards"], json!([]));
+    assert!(managed.get("data").is_none());
+}
+
+#[test]
 fn all_presets_save_without_creating_instance_data() {
     for p in PRESETS {
         let lab = Lab::new();

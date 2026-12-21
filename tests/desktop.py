@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import time
 import psutil
-from pywinauto import Application
+from pywinauto import Application, win32defines
 from urllib.request import build_opener, ProxyHandler
 
 from playwright.sync_api import expect, sync_playwright
@@ -69,6 +69,35 @@ def main(binary, output):
                 snap('library')
                 click('新建虚拟机')
                 snap('presets')
+                page.get_by_role('region', name='容器后端预设').get_by_role('button', name='Alpine Docker').click()
+                expect(page.get_by_label('虚拟机名称')).to_have_value('alpine-docker')
+                expect(page.get_by_label('结束端口')).to_have_value('auto')
+                snap('backend-editor')
+                click('检查配置')
+                expect(page.get_by_text('20000 – 20127', exact=True)).to_be_visible()
+                click('保存配置')
+                expect(page.get_by_role('heading', name='alpine-docker')).to_be_visible()
+                expect(page.get_by_title('复制 Docker API 地址')).to_be_visible()
+                expect(page.get_by_text('虚拟机画面', exact=True)).to_have_count(0)
+                expect(page.get_by_text('20000 – 20127', exact=True)).to_be_visible()
+                if output:
+                    expect(page.get_by_role('status')).to_have_count(0, timeout=6000)
+                snap('backend-details')
+                click('返回虚拟机')
+                backend = page.get_by_role('region', name='容器后端', exact=True)
+                expect(backend.get_by_role('article')).to_have_count(1)
+                expect(page.get_by_role('region', name='工作虚拟机', exact=True).get_by_role('article')).to_have_count(3)
+                snap('backend-overview')
+                click('列表视图')
+                expect(backend.get_by_role('button', name='管理后端')).to_be_visible()
+                snap('backend-list')
+                click('卡片视图')
+                width, height = page.evaluate('() => [innerWidth,innerHeight]')
+                page.set_viewport_size({'width': 820, 'height': 600})
+                assert page.locator('main').evaluate('(e) => e.scrollWidth <= e.clientWidth')
+                snap('backend-narrow')
+                page.set_viewport_size({'width': width, 'height': height})
+                click('新建虚拟机')
                 page.get_by_role('button', name='QEMU · QCOW2 / RAW').click()
                 page.get_by_label('虚拟机名称').fill('smoke')
                 page.get_by_label('内存（MiB）').fill('512')
@@ -114,7 +143,11 @@ def main(binary, output):
                 edit = picker.child_window(class_name='ComboBox', control_id=1148).child_window(class_name='Edit')
                 edit.wait('visible enabled', timeout=6)
                 edit.set_edit_text(str(source))
-                picker.child_window(control_id=1, class_name='Button').wait('enabled', timeout=3).click()
+                assert edit.window_text() == str(source)
+                # Invoke this dialog's Open button without relying on pointer coordinates.
+                submit = picker.child_window(control_id=1, class_name='Button')
+                submit.wait('visible enabled', timeout=3)
+                submit.post_message(win32defines.BM_CLICK)
                 picker.wait_not('visible', timeout=6)
                 expect(page.get_by_label('虚拟机名称')).to_have_value('imported')
                 click('检查配置')

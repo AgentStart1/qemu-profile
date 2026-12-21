@@ -39,6 +39,7 @@ import {
   Library,
   type State,
   actions,
+  serviceText,
   byRole,
   otherBackend,
   osName,
@@ -144,7 +145,7 @@ export function App({ host }: { host: Library }) {
         <div className="version">
           <i className={env?.qemu ? "ok" : ""} />
           {env?.qemu ? "QEMU 可用" : "检查运行环境"}
-          <span>v0.1.0</span>
+          <span>v0.2.0</span>
         </div>
       </aside>
       <main key={selected || tab}>
@@ -493,9 +494,18 @@ function MachineCard({
 }
 
 function Details({ host, state, m }: Props & { m: Machine }) {
-  const action = primary(m);
   const job = state.jobs[m.id];
   const backend = m.engine === "alpine";
+  const native = m.nativeLifecycle || m.engine === "disk";
+  const interrupted =
+    native &&
+    (m.state === "recovery-required" || m.state === "runtime-uncertain") &&
+    !!m.pid &&
+    !!m.qmpReady &&
+    m.testOwner === "absent" &&
+    (m.launcherOwner === "owner-exited" ||
+      (m.launcherOwner === "absent" && !m.busy));
+  const action = interrupted ? "stop" : primary(m);
   const other = otherBackend(state, m);
   return (
     <>
@@ -525,6 +535,38 @@ function Details({ host, state, m }: Props & { m: Machine }) {
                 <Pencil size={14} />
                 编辑配置
               </button>
+              {native &&
+                m.state === "stopped" &&
+                ((m.engine === "disk" && m.diskPresent) ||
+                  (m.engine === "work" && !m.diskPresent)) && (
+                  <button
+                    className="btn"
+                    disabled={!!job || m.busy}
+                    onClick={() => host.clone(m)}
+                  >
+                    <Layers size={15} />
+                    {m.engine === "disk" ? "克隆" : "从模板克隆"}
+                  </button>
+                )}
+              {native &&
+                (m.state === "recovery-required" ||
+                  m.testOwner === "owner-exited" ||
+                  m.launcherOwner === "owner-exited" ||
+                  (m.state === "stopped" && m.launch)) &&
+                (!m.pid ||
+                  (m.qmpReady &&
+                    (m.testOwner === "owner-exited" ||
+                      (m.state === "ready" &&
+                        m.launcherOwner === "owner-exited")))) && (
+                  <button
+                    className="btn"
+                    disabled={!!job}
+                    onClick={() => host.confirm(m, "recover")}
+                  >
+                    <RefreshCw size={15} />
+                    恢复
+                  </button>
+                )}
               {running(m) && (
                 <button
                   className="btn"
@@ -537,16 +579,16 @@ function Details({ host, state, m }: Props & { m: Machine }) {
               )}
               <button
                 className="btn primary"
-                disabled={!!job || !!other || unsafeState(m)}
+                disabled={!!job || !!other || (!interrupted && unsafeState(m))}
                 onClick={() => host.confirm(m, action)}
               >
                 {action === "stop" ? <Power size={15} /> : <Play size={15} />}
                 {actions[action]}
               </button>
-              {m.engine === "disk" && running(m) && (
+              {native && (running(m) || interrupted) && (
                 <button
                   className="btn danger"
-                  disabled={!!job}
+                  disabled={!!job || (m.busy && !interrupted)}
                   onClick={() => host.confirm(m, "quit")}
                 >
                   <Square size={14} />
@@ -573,6 +615,14 @@ function Details({ host, state, m }: Props & { m: Machine }) {
         <Notice
           text={other.name + " 正在占用容器后端。待它停止后才能启用当前配置。"}
         />
+      )}
+      {m.detail && <Notice text={m.detail} />}
+      {m.managed && !native && (
+        <p className="hint">
+          {backend
+            ? "此后端需要兼容运行时、Python、Bash 和 gvproxy。"
+            : "此运行时的启停需要 Python 与配套程序。"}
+        </p>
       )}
       {m.warnings.map((w) => (
         <Notice key={w} text={w} />
@@ -619,8 +669,23 @@ function Details({ host, state, m }: Props & { m: Machine }) {
               ["进程", m.pid ?? "—"],
               backend
                 ? ["后端操作", job ?? (m.busy ? "进行中" : "无")]
-                : ["任务占用", m.busy ? "使用中" : "无活动租约"],
-              ["管理方式", m.managed ? "本地配置" : "只读发现"],
+                : [
+                    "任务占用",
+                    m.occupancy
+                      ? {
+                          idle: "无活动租约",
+                          leased: "使用中",
+                          reserved: "专用环境",
+                          unknown: "待核实",
+                        }[m.occupancy]
+                      : m.busy
+                        ? "使用中"
+                        : "无活动租约",
+                  ],
+              [
+                "管理方式",
+                m.managed ? (native ? "Rust 原生" : "兼容运行时") : "只读发现",
+              ],
             ].map(([k, v]) => (
               <div key={k}>
                 <dt>{k}</dt>
@@ -643,6 +708,26 @@ function Details({ host, state, m }: Props & { m: Machine }) {
           <div className="panel-head">
             <Activity size={17} />
             服务与连接
+            {m.managed && native && (
+              <button
+                className="text"
+                disabled={!!state.working}
+                onClick={() => void host.plan(m)}
+              >
+                <Terminal />
+                启动计划
+              </button>
+            )}
+            {m.nativeLifecycle && m.sshPort && m.state === "ready" && (
+              <button
+                className="text"
+                disabled={!!state.working || !!job || m.busy}
+                onClick={() => void host.health(m)}
+              >
+                <ShieldCheck />
+                {state.working === "核验服务" ? "核验中…" : "核验服务"}
+              </button>
+            )}
             {m.diskPresent && (
               <button className="text" onClick={() => void host.showLog(m)}>
                 <FileText />
@@ -652,15 +737,25 @@ function Details({ host, state, m }: Props & { m: Machine }) {
           </div>
           <div className="service-row">
             {m.sshPort && (
-              <Service name="SSH" port={m.sshPort} ok={m.sshReady} />
+              <Service
+                name="SSH"
+                port={m.sshPort}
+                ok={m.sshReady}
+                status={m.sshStatus}
+              />
             )}
             {m.servicePort && (
-              <Service name="Appium" port={m.servicePort} ok={m.serviceReady} />
+              <Service
+                name="Appium 隧道"
+                port={m.servicePort}
+                ok={m.serviceReady}
+                status={m.serviceStatus}
+              />
             )}
             <Service
               name="QMP"
               port={m.qmpPort}
-              ok={m.screenAvailable ? true : null}
+              ok={m.qmpReady ?? (m.screenAvailable ? true : null)}
             />
             <small className="mono">ID · {m.id}</small>
           </div>
@@ -673,8 +768,10 @@ function Service({
   name,
   ok,
   port,
+  status,
 }: {
   name: string;
+  status?: Machine["sshStatus"];
   ok: boolean | null;
   port: number | null;
 }) {
@@ -684,7 +781,13 @@ function Service({
       <strong>{name}</strong>
       <small>
         {port ? ":" + port : "本地套接字"} ·{" "}
-        {ok === true ? "可连接" : ok === false ? "未响应" : "未探测"}
+        {status
+          ? serviceText[status]
+          : ok === true
+            ? "可连接"
+            : ok === false
+              ? "未响应"
+              : "未探测"}
       </small>
     </div>
   );
@@ -774,8 +877,12 @@ function Environment({ host, state: { env } }: Props) {
                 env.qemu,
               ],
               ["qemu-img", "创建虚拟磁盘与增量盘", env.imageTool],
-              ["兼容运行时", "工作客户机与 Alpine Docker", env.runtime],
-              ["Python", "工作客户机与旧版状态查询", env.python],
+              [
+                "兼容运行时",
+                "自动安装、特殊运行时与 Alpine Docker",
+                env.runtime,
+              ],
+              ["Python", "安装、macOS、VirGL、Alpine 和旧版命令", env.python],
               ["Bash", "Alpine Docker 脚本", env.bash],
             ] as const
           ).map(([title, detail, ok]) => (
@@ -796,7 +903,10 @@ function Environment({ host, state: { env } }: Props) {
       ) : (
         <p>正在读取运行环境…</p>
       )}
-      <p>后端列表来自 QEMU 的编译选项。实际加速能力取决于硬件和系统设置。</p>
+      <p>
+        已安装的普通 Windows 和 Ubuntu 工作机使用 Rust 原生管理，无需 Python 或
+        Bash。后端列表来自 QEMU 的编译选项。实际加速能力取决于硬件和系统设置。
+      </p>
     </>
   );
 }

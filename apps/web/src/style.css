@@ -1142,3 +1142,20 @@ summary {
     transition: none !important;
   }
 }
+
+.clone-dialog,
+.clone-dialog label {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.clone-dialog label {
+  gap: 6px;
+}
+.clone-dialog .btn {
+  justify-self: start;
+}
+.clone-dialog input,
+.clone-dialog select {
+  width: 100%;
+}

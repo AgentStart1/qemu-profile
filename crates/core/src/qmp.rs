@@ -91,11 +91,48 @@ fn frame<R: BufRead>(reader: &mut R, mut budget: impl FnMut(&R) -> Result<()>) -
     }
 }
 
+// QEMU admits one client per monitor and has a small accept queue. Retry
+// only queue admission, before any identity check or byte of QMP traffic.
+#[cfg(target_os = "linux")]
+fn enqueue(socket: &Socket, address: &SockAddr) -> std::io::Result<bool> {
+    // AF_UNIX returns EAGAIN on a full queue. There is no pending TCP-style
+    // connection to poll in that case (poll would report POLLHUP).
+    socket.set_nonblocking(true)?;
+    match socket.connect(address) {
+        Ok(()) => {
+            socket.set_nonblocking(false)?;
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(windows)]
+fn enqueue(socket: &Socket, address: &SockAddr) -> std::io::Result<bool> {
+    use windows_sys::Win32::Networking::WinSock::WSAENOBUFS;
+    match socket.connect_timeout(address, Duration::from_millis(600)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.raw_os_error() == Some(WSAENOBUFS) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 fn connect(path: &Path, pid: u32) -> Result<Socket> {
-    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-    socket
-        .connect_timeout(&SockAddr::unix(path)?, Duration::from_millis(600))
-        .context("Cannot connect to private QMP endpoint")?;
+    let address = SockAddr::unix(path)?;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let socket = loop {
+        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        if enqueue(&socket, &address).context("Cannot connect to private QMP endpoint")? {
+            break socket;
+        }
+        drop(socket);
+        ensure!(
+            Instant::now() < deadline,
+            "Private QMP connection queue still busy"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
     ensure!(peer_pid(&socket)? == pid, "QMP peer has changed");
     Ok(socket)
 }
@@ -252,6 +289,30 @@ fn reply(mut value: Value, id: u64, name: &str) -> Result<Option<Value>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn full_local_queue_waits_for_admission_and_still_verifies_peer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("s");
+        let address = SockAddr::unix(&path).unwrap();
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&address).unwrap();
+        listener.listen(0).unwrap();
+        let pid = std::process::id();
+        let _first = connect(&path, pid).unwrap();
+        let full = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        assert!(!enqueue(&full, &address).unwrap());
+        let receiver = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            listener.accept().unwrap();
+            listener
+        });
+        let _second = connect(&path, pid).unwrap();
+        let listener = receiver.join().unwrap();
+        listener.accept().unwrap();
+        assert!(connect(&path, pid + 1).is_err());
+    }
+
     #[test]
     fn events_do_not_satisfy_pending_requests() {
         assert!(reply(json!({"event":"STOP"}), 2, "quit").unwrap().is_none());

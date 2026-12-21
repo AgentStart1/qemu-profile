@@ -392,9 +392,11 @@ def verify(binary, root, env, shutdown_timeout=False):
                 run('screenshot', vm_id, '-o', f'concurrent-{index}.png', '--if-launch', launch)
                 assert (root / f'concurrent-{index}.png').read_bytes().startswith(PNG)
             else:
-                assert status()['qmpReady']
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(read_monitor, range(6)))
+                current = status()
+                assert current['qmpReady'] and current['launch'] == launch, current['detail']
+        # Exceed the small AF_UNIX accept queues on both QEMU platforms.
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            list(pool.map(read_monitor, range(32)))
         assert status()['launch'] == launch
         print('PASS cold layer handoff, concurrent monitor reads and stale capture denial', flush=True)
         print('PASS real TCG, concurrent starts, persistent QMP and PNG', flush=True)

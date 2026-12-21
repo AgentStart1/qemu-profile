@@ -11,7 +11,7 @@
 | `guest_process.py`、`process_identity.py` 的进程、端口、会话 | Windows 作业与句柄、TCP 表，Linux `/proc`、命名空间、信号与外部系统工具 | 已迁移。`platform` 用 Win32 和 Linux 系统接口校验创建身份、监听器与进程存活，隔离后台子进程 | `platform` 单测、`native.py` 的异常退出和 Linux 挂起测试 |
 | `guest_lease.py`、`guest_session.py`、`guest_machine.py` 的互斥、借用及保留 | `session.guard`、`test-environment.guard`、`stop.guard`、锁目录、`owner.json`、`dedicated.json`、`QEMU_GUEST_SCOPE` | 已迁移日常管理的准入与归属校验。`lease`、`machine` 和 `work` 共享内核文件锁、持有者证据、原运行代次。原任务调度仍由任务工具发起 | `test-guest-machine`、`test-guest-reuse`、`test-test-environment-ownership`、并发争用和不完整凭据 |
 | `guest_recovery.py`、`guest_reconcile.py` 的恢复 | 进程退出、SSH 子进程、客户机 APT、systemd、报告及副作用 | 部分迁移。`work`、`recovery` 可回收已证实退出的运行记录、空闲租约，并对指定 Ubuntu 工作采用原会话的只读 SSH 证据。待取回报告、未知工作、清理不确定时保留现场，按原任务使用 `guest recover` | `test-guest-recovery`、`recovery` 单测、启动中断、跨代与活动子进程拒绝用例 |
-| `guest-vm.py` 中的参数生成、`guest_hardware.py`、`guest_qmp.py` | QEMU、固件、参数占位符、私有 AF_UNIX 与旧面板回环 QMP | 普通工作机已迁移。`plan`、`hardware` 生成结构化参数。`endpoint`、`qmp` 关联命令 ID、跳过异步事件、在当前连接校验对端和启动身份 | 新旧参数对照、错 UUID、分帧与事件单测、并发读写、两端真实 PNG |
+| `guest-vm.py` 中的参数生成、`guest_hardware.py`、`guest_qmp.py` | QEMU、固件、参数占位符、私有 AF_UNIX 与旧面板回环 QMP | 普通工作机已迁移。`plan`、`hardware` 生成结构化参数。`endpoint`、`qmp` 关联命令 ID、跳过异步事件、在当前连接校验对端和启动身份 | 新旧参数对照、错 UUID、分帧与事件单测、队列满时的准入与错误 PID 拒绝、两端真实 PNG |
 | `guest-vm.py run/stop`、`guest_reuse.py` 的已安装机器启动和验收 | `installation.json`、`installed.json`、`runtime-requirements.json`、私钥、`known_hosts`、OpenSSH 客户端 | 已迁移普通 Windows、Ubuntu。`installation`、`work`、`services` 使用 Rust SSH 客户端执行原客户机验收。改变运行要求、续装保留显式兼容入口 | 实际 Ubuntu 和 Windows 系统、主机密钥不匹配、验收失败回滚、ACPI 重启及旧代次拒绝 |
 | 服务与后端状态 | SSH 端口、Appium 转发、Docker API、Alpine 的全局 run 目录 | `services` 原生检查 SSH 横幅、认证和 HTTP 响应。`alpine` 只读观察。SSH、Appium 与 Docker 分别判定，普通刷新不会启用隧道或启动服务 | 分片横幅、无效响应和健康 JSON 单测，真实 Windows Appium，Docker 仅用隔离响应测试 |
 | `guest_layers.py`、`guest_clone.py` 及 0.1 原生磁盘 | `qemu-img`、只读底盘、`disk-layer.json`、安装后首次分层、模板和专用离线适配器 | `storage`、`installation`、`clone` 已迁移通用盘完整/增量克隆和工作机模板克隆。为 Ubuntu 克隆补充了最小 CIDATA 介质生成。Windows 模板必须显式选择受信任的原生适配器，既有 Python 适配器仍用 `guest clone` | `test-guest-layers`、底盘摘要、拒绝共享可写盘、损坏的 seed、真实模板和双实例 |
@@ -51,3 +51,5 @@
 | 完整 Ubuntu 24.04 客户机 | Windows WHPX 和 Linux TCG 均从只读模板独立克隆，验证 cloud-init 身份、SSH、错误密钥拒绝、正常重启、过期控制请求、截图及关机。Linux 实际桌面关闭后，同一实例仍通过 SSH 核验 | 只用明确指定的干净镜像副本，未验证完整镜像下载及安装编排 |
 | 完整 Windows Server 2025 客户机 | Windows WHPX 上用模板专用的外部 Rust 适配器完成原生克隆，验证首次验收、截图、SSH、Appium、重启、旧代次拒绝和正常关机。另用原 Python 适配器创建的独立实例检查日常原生管理 | 专用适配器是本地验证资源，未随包分发。客户机 PowerShell 与 Appium 的运行依赖仍在客户机内 |
 | 兼容与无解释器 | 两端运行旧回归、参数对照及隔离 TCG 测试。Rust 启动验收中旧启动器被拒绝，Linux 也验证了相反顺序。只有原生进程记录、缺失运行记录时保留现场。应用复制到空目录，PATH 只含 QEMU、镜像工具和运行库。Windows 和 Linux 都验证了 GUI 关闭后的存活 | Python、uv、ssh-keygen、Playwright、AT-SPI 等用于驱动测试。未运行真实 Alpine Docker、macOS、VirGL 或无人值守安装。GitHub 托管工作流尚待远端执行 |
+
+两端分别用 3、6、12 和 20 个并发 CLI 客户端读取同一台 TCG 测试机。每组 40 次 PNG 截图与 20 次状态查询均成功。连接队列已满时只在发送协议数据前等待空位，不重放控制命令。Linux 另用 8 个测试线程连续执行 180 轮配置库回归，验证同时创建子进程不会延长文件锁寿命。

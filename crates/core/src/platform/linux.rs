@@ -51,6 +51,29 @@ pub fn private_new(path: &Path) -> Result<()> {
     Ok(fs::DirBuilder::new().mode(0o700).create(path)?)
 }
 
+/// A competing launcher may already have created an empty lock directory.
+/// A plain rename would silently replace it.
+pub fn move_new(from: &Path, to: &Path) -> Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let source = CString::new(from.as_os_str().as_bytes())?;
+    let dest = CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both terminated path strings live across this one syscall.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            dest.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 /// Pin the process before the last launch/scope check. Never signal by number.
 pub fn terminate(pid: u32, verify: impl FnOnce() -> Result<()>) -> Result<()> {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};

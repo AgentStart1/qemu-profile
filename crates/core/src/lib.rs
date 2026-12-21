@@ -75,6 +75,8 @@ fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     } else {
         file.persist_noclobber(path)?;
     }
+    #[cfg(unix)]
+    File::open(parent)?.sync_all()?;
     Ok(())
 }
 

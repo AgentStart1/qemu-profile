@@ -21,6 +21,7 @@ use windows_sys::Win32::{
     },
     Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, GetFileInformationByHandle,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW,
     },
     System::{JobObjects::*, Threading::*},
 };
@@ -193,6 +194,22 @@ pub fn private_new(path: &Path) -> Result<()> {
         if let Some(err) = failed {
             return Err(err.into());
         }
+    }
+    Ok(())
+}
+
+/// An exclusive move. Never request MOVEFILE_REPLACE_EXISTING.
+pub fn move_new(from: &Path, to: &Path) -> Result<()> {
+    let wide = |p: &Path| -> Result<Vec<u16>> {
+        let name = p.as_os_str().encode_wide().collect::<Vec<_>>();
+        ensure!(!name.contains(&0), "Invalid move path");
+        Ok(name.into_iter().chain([0]).collect())
+    };
+    let source = wide(from)?;
+    let dest = wide(to)?;
+    // SAFETY: source and dest are valid NUL-terminated UTF-16 strings.
+    if unsafe { MoveFileExW(source.as_ptr(), dest.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        return Err(io::Error::last_os_error().into());
     }
     Ok(())
 }

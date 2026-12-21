@@ -237,9 +237,10 @@ impl Owner {
         let stage = tempfile::Builder::new()
             .prefix(".session-")
             .tempdir_in(home)?;
-        write(&stage.path().join("owner.json"), &owner, false)?;
-        ensure!(!exists(&path)?, "Unexpected launch lease");
-        fs::rename(stage.path(), &path)?;
+        let dir = stage.path().join("session");
+        platform::private_new(&dir)?;
+        write(&dir.join("owner.json"), &owner, false)?;
+        platform::move_new(&dir, &path).context("Cannot publish exclusive launch lease")?;
         Ok(owner)
     }
     pub fn matches(&self, session: &str, launch: &str) -> bool {
@@ -283,7 +284,7 @@ impl Owner {
         );
         let retired = path.with_file_name(format!(".released-{}", self.token));
         ensure!(!exists(&retired)?, "Unexpected retired lease");
-        fs::rename(path, &retired)?;
+        platform::move_new(path, &retired)?;
         // The rename commits release. A failed cleanup must not affect a later owner.
         let _ = fs::remove_file(retired.join("owner.json")).and_then(|()| fs::remove_dir(retired));
         Ok(())

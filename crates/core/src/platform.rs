@@ -6,11 +6,28 @@ use std::{fs, path::Path, process::Command};
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{file_info, listeners, private_new, terminate};
+pub use win::{file_info, listeners, move_new, private_new, terminate};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{file_info, listeners, private_new, terminate};
+pub use linux::{file_info, listeners, move_new, private_new, terminate};
+
+#[cfg(test)]
+#[test]
+fn directory_commit_never_replaces_a_competing_empty_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let staged = root.path().join("staged");
+    let dest = root.path().join("competing");
+    private_new(&staged).unwrap();
+    private_new(&dest).unwrap();
+    fs::write(staged.join("owner"), b"ours").unwrap();
+    assert!(move_new(&staged, &dest).is_err());
+    assert!(staged.join("owner").exists());
+    assert!(dest.read_dir().unwrap().next().is_none());
+    fs::remove_dir(&dest).unwrap();
+    move_new(&staged, &dest).unwrap();
+    assert!(dest.join("owner").exists());
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity(String, #[cfg(windows)] u64, #[cfg(unix)] String);

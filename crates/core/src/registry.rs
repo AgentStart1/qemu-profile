@@ -112,7 +112,7 @@ pub fn write(c: &Catalog, p: &Profile, clone: bool, stage: Option<&Path>) -> Res
             clone && !lease::exists(&p.home)?,
             "Clone destination appeared"
         );
-        fs::rename(stage, &p.home)?;
+        crate::platform::move_new(stage, &p.home)?;
     }
     lease::write(&path(c, p), &record, original.is_some())
 }

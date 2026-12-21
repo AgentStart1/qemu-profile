@@ -138,7 +138,7 @@ impl Catalog {
                 && native::status(p)?.state == Phase::Stopped,
             "Clone source or destination changed"
         );
-        fs::rename(&dir, &dest.home)?;
+        platform::move_new(&dir, &dest.home)?;
         publish(&self.path(&dest), doc.text()?.as_bytes(), false)
             .context("Clone disk preserved but profile publication failed")?;
         Ok(dest.id)

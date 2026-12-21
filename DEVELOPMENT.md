@@ -22,7 +22,7 @@ python scripts/package.py
 
 ## 持续集成与发布
 
-PR 和手动运行使用 [Check](.github/workflows/check.yml)。合并或直接推送到 `main`、发布 GitHub Release 时，[构建工作流](.github/workflows/build.yml) 调用同一套检查。Windows 和 Linux 各生成一个 Actions 产物，包含便携 ZIP 和对应的 `.sha256` 文件。Go 代理在 Linux 上运行 `go test -race ./...`。
+[构建工作流](.github/workflows/build.yml) 仅在推送或合并到 `main`、向 `main` 提交或更新 PR、发布 GitHub Release 时运行。三种事件共用 [Check](.github/workflows/check.yml)。Windows 和 Linux 各生成一个 Actions 产物，包含便携 ZIP 和对应的 `.sha256` 文件。Go 代理在 Linux 上运行 `go test -race ./...`。
 
 主分支构建填充 Cargo 依赖和编译缓存。PR 可恢复同平台、同工具链的主分支缓存。桌面和运行时前端按各自的 npm 锁文件缓存，pip、uv、Go 和 Playwright 也分别使用对应的依赖文件或测试脚本生成缓存键。
 

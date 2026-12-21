@@ -1,7 +1,9 @@
-name: Main and release builds
+name: QEMU Profile
 
 on:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
   release:
     types: [published]

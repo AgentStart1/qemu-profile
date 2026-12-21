@@ -2,11 +2,6 @@ name: Check
 
 on:
   workflow_call:
-  # Main calls this workflow from build.yml. Dependabot branches run as PRs.
-  push:
-    branches-ignore: [main, 'dependabot/**']
-  pull_request:
-  workflow_dispatch:
 
 permissions:
   contents: read

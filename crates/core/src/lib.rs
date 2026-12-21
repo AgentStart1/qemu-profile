@@ -82,7 +82,18 @@ fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
     Ok(())
 }
 
-fn lock(path: &Path) -> Result<File> {
+struct FileLock(File);
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        // On Linux flock follows the open file description. An unrelated
+        // concurrent fork can retain a copy until exec, even with CLOEXEC.
+        // End exclusion here. Closing the file still covers process exit.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(path: &Path) -> Result<FileLock> {
     let mut options = File::options();
     #[cfg(unix)]
     {
@@ -107,7 +118,24 @@ fn lock(path: &Path) -> Result<File> {
     );
     file.try_lock()
         .context("Operation in progress. Try again after it finishes")?;
-    Ok(file)
+    Ok(FileLock(file))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn lock_lifetime_ends_before_concurrent_process_exec() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("gate");
+    let held = lock(&path).unwrap();
+    // A concurrent fork has the same open file description until exec.
+    let inherited = held.0.try_clone().unwrap();
+    assert!(lock(&path).is_err());
+    drop(held);
+    let next = lock(&path).unwrap();
+    drop(inherited);
+    assert!(lock(&path).is_err());
+    drop(next);
+    assert!(lock(&path).is_ok());
 }
 
 fn command(executable: impl AsRef<std::ffi::OsStr>) -> Command {

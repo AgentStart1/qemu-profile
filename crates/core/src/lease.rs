@@ -1,7 +1,7 @@
 //! The .guard files provide short-lived kernel exclusion. The .lock directories
 //! are durable evidence, never a timeout-based permission to steal a reservation.
 use crate::{
-    lock,
+    FileLock, lock,
     platform::{self, Identity},
     profile::digest,
     publish, read_text,
@@ -9,10 +9,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{
-    fs::{self, File},
-    path::Path,
-};
+use std::{fs, path::Path};
 use uuid::Uuid;
 
 pub const SESSION: &str = "session.lock";
@@ -120,9 +117,9 @@ pub fn pending_stop(home: &Path) -> Result<bool> {
 }
 
 pub struct Guards {
-    _session: File,
-    _test: File,
-    _stop: File,
+    _session: FileLock,
+    _test: FileLock,
+    _stop: FileLock,
 }
 
 impl Guards {

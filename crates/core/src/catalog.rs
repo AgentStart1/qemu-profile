@@ -556,7 +556,7 @@ impl Catalog {
         .machine(Live::new(Phase::Unknown)))
     }
 
-    pub(crate) fn operation_lock(&self, id: &str) -> Result<fs::File> {
+    pub(crate) fn operation_lock(&self, id: &str) -> Result<crate::FileLock> {
         private_dir(&self.root.join("locks"))?;
         lock(&self.root.join("locks").join(id))
     }

@@ -70,6 +70,17 @@ def test(binary):
         (home / 'installed.json').write_text('{"os":"ubuntu"}')
         (root / 'work.json').write_text(json.dumps(profile))
         run('import', 'work.json', '--json')
+        # Use the shipped Python code as an oracle only in this compatibility test.
+        legacy = json.loads(run('guest', 'plan', 'work.json'))
+        plan = json.loads(run('plan', 'work', '--json'))
+        args = plan['args'].copy()
+        assert args[1] == 'work-' + '0' * 32
+        args[1] = 'work'
+        assert args[6:9] == ['-S', '-uuid', '00000000-0000-0000-0000-000000000000']
+        del args[6:9]  # extra paused admission and per-generation UUID in Rust
+        assert args[-2] == '-qmp' and args[-1].startswith('unix:') and 'qpf' in args[-1]
+        del args[-2:]  # separate private force channel
+        assert legacy == [plan['executable'], *args], (legacy, args)
         run('create', '--preset', 'disk', '--name', 'native', '--memory', '512', '--cpus', '1', '--disk-size', '64M', '--json')
         try:
             for name in ('work', 'native'):
@@ -80,7 +91,24 @@ def test(binary):
             library = json.loads(run('list', '--json'))
             assert len(library['machines']) == 2
             asyncio.run(check_server(cli, env))
-            print('PASS: independent TCG disks, legacy registration, screenshots and MCP')
+            current = json.loads(run('guest', 'status', 'work.json'))
+            assert current['phase'] == 'ready'
+            assert current['launch'] == json.loads(run('status', 'work'))['launch']
+            run('guest', 'stop', 'work.json', '--force', '--wait', '--if-launch', current['launch'])
+            assert json.loads(run('status', 'work'))['state'] == 'stopped'
+            print('PASS: plan parity, TCG, legacy registration and stop, screenshots and MCP')
+            if os.name == 'posix':
+                # The old Windows launcher rejects kill-on-close CI jobs.
+                old = json.loads(run('guest', 'run', 'work.json').splitlines()[-1])['launch']
+                live = json.loads(run('status', 'work'))
+                assert live['state'] == 'ready' and old == live['launch'] != current['launch']
+                assert run('screenshot', 'work', '-o', '-').startswith(b'\x89PNG')
+                for cmd in (['start', 'work'], ['stop', 'work', '--force', '--if-launch', current['launch']]):
+                    denied = subprocess.run([cli, *cmd, '--json'], cwd=root, env=env, capture_output=True)
+                    assert denied.returncode == 1 and not json.loads(denied.stderr)['ok']
+                run('stop', 'work', '--force', '--if-launch', old)
+                assert json.loads(run('guest', 'status', 'work.json'))['phase'] == 'stopped'
+                print('PASS: Rust attaches to Python-launched guest and fences previous generation')
         finally:
             try:
                 if (home / 'running.json').is_file():

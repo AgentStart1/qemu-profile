@@ -158,6 +158,26 @@ def crash(home, launch):
             os.close(fd)
 
 
+@contextmanager
+def unresponsive(home, launch):
+    """Suspend only our Linux VM to exercise a non-responsive QMP event loop."""
+    record = load(home / 'running.json')
+    assert home.parent.name.startswith('qp2-') and record['launch'] == launch
+    pid, (_, birth) = record['pid'], record['identity']
+    fd = os.pidfd_open(pid)
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+        assert stat[19] == birth and load(home / 'running.json') == record
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        yield
+    finally:
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+        os.close(fd)
+
+
 def verify(binary, root, env):
     standalone = root / 'standalone'
     standalone.mkdir()
@@ -325,7 +345,17 @@ def verify(binary, root, env):
         assert launch != new
         denied('stop', vm_id, '--force', '--if-launch', launch)
         assert status()['launch'] == new
-        quit_vm(vm_id, new)
+        if os.name == 'posix':
+            with unresponsive(home, new):
+                unavailable = status()
+                assert unavailable['state'] == 'unknown' and not unavailable['qmpReady']
+                denied('stop', vm_id, '--if-launch', new)
+                assert load(home / 'running.json')['launch'] == new
+                quit_vm(vm_id, new)
+            assert status()['state'] == 'stopped'
+            print('PASS Linux hung monitor, explicit force and pidfd identity', flush=True)
+        else:
+            quit_vm(vm_id, new)
         print('PASS scope, ownership, foreign UUID, crash recovery and stale commands', flush=True)
 
         write(root / 'work.json', dict(profile, acceptance=[str(cli), 'invalid-command'], timeout=3))

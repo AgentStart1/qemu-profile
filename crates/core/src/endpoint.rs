@@ -19,6 +19,32 @@ pub fn path(home: &Path, launch: &str) -> Result<PathBuf> {
     bail!("Use a shorter state directory for the private QMP socket")
 }
 
+/// A wedged QEMU stops accepting connections. Repeated status reads can fill
+/// its accept queue. Keep one sibling monitor exclusive to explicit force.
+/// Do not put extra files inside the directory removed by v2/v3 launchers.
+pub fn reserved(socket: &Path) -> Result<PathBuf> {
+    let dir = socket.parent().context("Missing launch directory")?;
+    let root = dir.parent().context("Missing monitor root")?;
+    let name = if root.ends_with(".qmp") {
+        ".qpf"
+    } else {
+        "qpf"
+    };
+    Ok(root
+        .with_file_name(name)
+        .join(dir.file_name().context("Missing launch ID")?)
+        .join("s"))
+}
+
+pub fn create_pair(socket: &Path) -> Result<()> {
+    create(socket)?;
+    if let Err(e) = create(&reserved(socket)?) {
+        fs::remove_dir(socket.parent().context("Missing monitor directory")?)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn create(socket: &Path) -> Result<()> {
     let dir = socket.parent().context("Missing QMP directory")?;
     private_dir(dir.parent().context("Missing QMP root")?)?;
@@ -108,14 +134,22 @@ pub fn remove_socket(path: &Path) -> Result<()> {
     Ok(fs::remove_file(path)?)
 }
 
+pub fn remove_pair(home: &Path, launch: &str) -> Result<()> {
+    remove_endpoint(&reserved(&path(home, launch)?)?)?;
+    remove(home, launch)
+}
+
 pub fn remove(home: &Path, launch: &str) -> Result<()> {
-    let socket = path(home, launch)?;
+    remove_endpoint(&path(home, launch)?)
+}
+
+fn remove_endpoint(socket: &Path) -> Result<()> {
     let dir = socket.parent().context("Missing QMP directory")?;
     if !lease::exists(dir)? {
         return Ok(());
     }
-    check(&socket)?;
-    remove_socket(&socket)?;
+    check(socket)?;
+    remove_socket(socket)?;
     Ok(fs::remove_dir(dir)?)
 }
 

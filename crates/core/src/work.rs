@@ -110,6 +110,7 @@ pub fn execute(c: &Catalog, p: &Profile, d: &Value, request: &Request) -> Result
         Action::Install => bail!("Use the installation runtime"),
     }
     guards.idle(h)?;
+    crate::machine::reclaim_binding(h)?;
     let installed = installation::check(p, d)?;
     let item = registry::current(c, p)?;
     if let Some(item) = &item {
@@ -202,6 +203,7 @@ fn recover(c: &Catalog, p: &Profile, record: Option<&Record>, guards: &Guards) -
     if let Some(r) = record {
         r.remove(h)?;
     }
+    crate::machine::reclaim_binding(h)?;
     guards.idle(h)
 }
 
@@ -218,15 +220,17 @@ fn stop(
         !exists(&h.join(TEST))?,
         "Test lease retained. Inspect before shutdown"
     );
-    let mut q = r.monitor(h)?;
+    let force = request.action == Action::Quit;
+    let power = crate::qmp::Power::prepare(force, r.connect(h, force))?;
     if let Some(o) = owner {
         o.retire(&h.join(SESSION))?;
     }
     guards.idle(h)?;
     r.transition(h, Phase::Stopping)?;
-    let force = request.action == Action::Quit;
-    q.execute(if force { "quit" } else { "system_powerdown" }, json!({}))?;
-    drop(q);
+    power.dispatch(r.pid, || {
+        guards.idle(h)?;
+        r.require(h)
+    })?;
     if !request.wait && !force && request.action != Action::Restart {
         return Ok(());
     }
@@ -272,7 +276,7 @@ impl Startup<'_> {
         platform::detach(&mut cmd)?;
         ensure!(!exists(&h.join(RUNNING))?, "Unexpected running record");
         let owner = Owner::launcher(h, &self.launch)?;
-        if let Err(err) = endpoint::create(&self.plan.socket) {
+        if let Err(err) = endpoint::create_pair(&self.plan.socket) {
             owner.retire(&h.join(SESSION))?;
             return Err(err);
         }
@@ -282,7 +286,7 @@ impl Startup<'_> {
         {
             Ok(child) => child,
             Err(err) => {
-                endpoint::remove(h, &self.launch)?;
+                endpoint::remove_pair(h, &self.launch)?;
                 owner.retire(&h.join(SESSION))?;
                 return Err(err);
             }
@@ -413,7 +417,7 @@ impl Startup<'_> {
         if let Some(r) = r {
             r.remove(h)?;
         } else {
-            endpoint::remove(h, &self.launch)?;
+            endpoint::remove_pair(h, &self.launch)?;
         }
         owner.retire(&h.join(SESSION))
     }

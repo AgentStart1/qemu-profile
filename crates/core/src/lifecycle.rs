@@ -120,7 +120,10 @@ impl Catalog {
                 matches!(
                     live.state,
                     Phase::Running | Phase::Ready | Phase::Paused | Phase::Stopping
-                ),
+                ) || (action == Action::Quit
+                    && p.engine == Engine::Disk
+                    && live.pid.is_some()
+                    && live.qmp_ready == Some(false)),
                 "VM has no verified active launch"
             );
             ensure!(

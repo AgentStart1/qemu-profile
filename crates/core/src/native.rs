@@ -90,11 +90,23 @@ impl Launch {
         Ok(())
     }
     fn monitor(&self, p: &Profile) -> Result<Qmp> {
-        let path = self.socket(p)?;
+        self.connect(p, false)
+    }
+    fn connect(&self, p: &Profile, force: bool) -> Result<Qmp> {
+        let mut path = self.socket(p)?;
+        if force && self.location.is_some() {
+            path = endpoint::reserved(&path)?;
+        }
         if self.location.is_some() {
             endpoint::check(&path)?;
         }
-        let q = Qmp::verified(&path, self.pid, || self.require(p), Some(&self.id))?;
+        let q = Qmp::verified(
+            &path,
+            self.pid,
+            || self.require(p),
+            Some(&self.id),
+            |_| Ok(()),
+        )?;
         self.require(p)?;
         Ok(q)
     }
@@ -109,7 +121,7 @@ impl Launch {
             ensure!(read_text(&pending)? == self.id, "Unexpected launch marker");
         }
         if self.location.is_some() {
-            endpoint::remove(&p.home, &Uuid::parse_str(&self.id)?.simple().to_string())?;
+            endpoint::remove_pair(&p.home, &Uuid::parse_str(&self.id)?.simple().to_string())?;
         } else {
             endpoint::remove_socket(&self.socket(p)?)?;
         }
@@ -212,15 +224,15 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
     let pending = p.home.join("starting");
     let simple = Uuid::parse_str(&id)?.simple().to_string();
     let location = lease::location(&p.home)?;
-    endpoint::create(&socket)?;
+    endpoint::create_pair(&socket)?;
     if let Err(e) = publish(&pending, id.as_bytes(), false) {
-        endpoint::remove(&p.home, &simple)?;
+        endpoint::remove_pair(&p.home, &simple)?;
         return Err(e);
     }
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(error) => {
-            endpoint::remove(&p.home, &simple)?;
+            endpoint::remove_pair(&p.home, &simple)?;
             fs::remove_file(pending)?;
             return Err(error).context("Cannot launch qemu-system-x86_64");
         }
@@ -270,7 +282,7 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
             );
             r.remove(p)?;
         } else {
-            endpoint::remove(&p.home, &simple)?;
+            endpoint::remove_pair(&p.home, &simple)?;
             ensure!(read_text(&pending)? == id, "Launch marker changed");
             fs::remove_file(pending)?;
         }
@@ -287,13 +299,21 @@ pub fn start(p: &Profile, d: &Value) -> Result<String> {
 pub fn stop(p: &Profile, expected: &str, force: bool, wait: bool) -> Result<()> {
     let mut r = Launch::read(p)?.context("No running VM")?;
     ensure!(r.id == expected, "Launch changed before shutdown");
-    let mut q = r.monitor(p)?;
+    let power = crate::qmp::Power::prepare(force, r.connect(p, force))?;
     lease::scope(&p.home)?;
     r.require(p)?;
     r.shutting_down = true;
     lease::write(&record(p), &r, true)?;
-    q.execute(if force { "quit" } else { "system_powerdown" }, json!({}))?;
-    drop(q);
+    power.dispatch(r.pid, || {
+        lease::scope(&p.home)?;
+        ensure!(
+            !lease::exists(&p.home.join(lease::SESSION))?
+                && !lease::exists(&p.home.join(lease::TEST))?
+                && !lease::pending_stop(&p.home)?,
+            "Guest lease changed"
+        );
+        r.require(p)
+    })?;
     if wait || force {
         let end = Instant::now() + Duration::from_secs(if force { 10 } else { 60 });
         while birth(r.pid)? == Some(r.created) {

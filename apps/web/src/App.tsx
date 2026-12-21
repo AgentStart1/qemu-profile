@@ -585,16 +585,19 @@ function Details({ host, state, m }: Props & { m: Machine }) {
                 {action === "stop" ? <Power size={15} /> : <Play size={15} />}
                 {actions[action]}
               </button>
-              {native && (running(m) || interrupted) && (
-                <button
-                  className="btn danger"
-                  disabled={!!job || (m.busy && !interrupted)}
-                  onClick={() => host.confirm(m, "quit")}
-                >
-                  <Square size={14} />
-                  强制退出
-                </button>
-              )}
+              {native &&
+                (running(m) ||
+                  interrupted ||
+                  (!!m.pid && !!m.launch && m.qmpReady === false)) && (
+                  <button
+                    className="btn danger"
+                    disabled={!!job || (m.busy && !interrupted)}
+                    onClick={() => host.confirm(m, "quit")}
+                  >
+                    <Square size={14} />
+                    强制退出
+                  </button>
+                )}
             </>
           ) : (
             <button className="btn" onClick={() => void host.importFile()}>

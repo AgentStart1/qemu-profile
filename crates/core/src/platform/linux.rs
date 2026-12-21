@@ -50,3 +50,31 @@ pub fn file_info(path: &Path) -> Result<FileInfo> {
 pub fn private_new(path: &Path) -> Result<()> {
     Ok(fs::DirBuilder::new().mode(0o700).create(path)?)
 }
+
+/// Pin the process before the last launch/scope check. Never signal by number.
+pub fn terminate(pid: u32, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let pid = i32::try_from(pid)?;
+    // SAFETY: pidfd_open returns a fresh descriptor on success.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error()).context("Cannot open pidfd");
+    }
+    // SAFETY: this function owns the successful pidfd_open result.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw as i32) };
+    verify()?;
+    // SAFETY: the fd is live. Null siginfo and zero flags request a normal signal.
+    let sent = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if sent < 0 {
+        return Err(std::io::Error::last_os_error()).context("Cannot signal verified guest");
+    }
+    Ok(())
+}

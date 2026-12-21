@@ -80,6 +80,17 @@ pub fn check_ports(ports: impl IntoIterator<Item = u16>) -> Result<()> {
     Ok(())
 }
 
+fn reserve_monitor(args: &mut Vec<String>, socket: &Path) -> Result<()> {
+    args.extend([
+        "-qmp".into(),
+        format!(
+            "unix:{},server=on,wait=off",
+            escape(&endpoint::reserved(socket)?)?
+        ),
+    ]);
+    Ok(())
+}
+
 fn whpx(check: bool) -> Result<PathBuf> {
     let recipe = digest(
         [
@@ -270,6 +281,7 @@ impl Plan {
                 ),
             ]);
         }
+        reserve_monitor(&mut args, &socket)?;
         let plan = Self {
             executable,
             args,
@@ -352,6 +364,7 @@ impl Plan {
                 escape(&p.home.join("disk.qcow2"))?
             ),
         ]);
+        reserve_monitor(&mut args, &socket)?;
         Ok(Self {
             executable: "qemu-system-x86_64".into(),
             args,

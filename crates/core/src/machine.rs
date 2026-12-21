@@ -57,6 +57,41 @@ struct Binding {
     session: String,
     uuid: String,
     name: String,
+    #[serde(default)]
+    owner: Option<EndpointOwner>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EndpointOwner {
+    pid: u32,
+    identity: Identity,
+    location: String,
+}
+
+// An old release may have stopped a Rust launch and removed only its own
+// records. Validate the retained generation before reusing its sidecar.
+pub fn reclaim_binding(h: &Path) -> Result<()> {
+    let file = h.join(BINDING);
+    if !lease::exists(&file)? {
+        return Ok(());
+    }
+    let binding: Binding = lease::read(&file)?;
+    ensure!(
+        !lease::exists(&h.join(RUNNING))?
+            && lease::valid_hex(&binding.launch, 32)
+            && lease::valid_hex(&binding.session, 32)
+            && binding.name.ends_with(&format!("-{}", binding.launch)),
+        "Retained native launch cannot be verified"
+    );
+    let owner = binding.owner.context("Unknown native endpoint ownership")?;
+    ensure!(
+        owner.location == lease::location(h)? && owner.identity.retired(owner.pid)?,
+        "Cannot confirm previous native launch exited"
+    );
+    endpoint::remove_pair(h, &binding.launch)?;
+    std::fs::remove_file(file)?;
+    Ok(())
 }
 
 impl Record {
@@ -130,8 +165,13 @@ impl Record {
             session: self.session.clone(),
             uuid: plan.uuid.clone(),
             name: plan.name.clone(),
+            owner: Some(EndpointOwner {
+                pid: self.pid,
+                identity: self.identity.clone(),
+                location: self.location.clone(),
+            }),
         };
-        lease::write(&h.join(BINDING), &binding, true)?;
+        lease::write(&h.join(BINDING), &binding, false)?;
         lease::write(&h.join(RUNNING), self, false)
     }
     pub fn require(&self, h: &Path) -> Result<()> {
@@ -153,8 +193,10 @@ impl Record {
         Ok(())
     }
     pub fn monitor(&self, h: &Path) -> Result<Qmp> {
-        let socket = endpoint::path(h, &self.launch)?;
-        endpoint::check(&socket)?;
+        self.connect(h, false)
+    }
+    pub fn connect(&self, h: &Path, force: bool) -> Result<Qmp> {
+        let mut socket = endpoint::path(h, &self.launch)?;
         let file = h.join(BINDING);
         let binding = if lease::exists(&file)? {
             let binding: Binding = lease::read(&file)?;
@@ -162,31 +204,52 @@ impl Record {
         } else {
             None
         };
+        if binding.is_none() {
+            ensure!(
+                !lease::exists(&endpoint::reserved(&socket)?)?,
+                "Missing native launch binding"
+            );
+        }
         if let Some(b) = &binding {
             ensure!(
                 b.session == self.session && b.name.ends_with(&format!("-{}", self.launch)),
                 "Invalid native launch binding"
             );
         }
-        let mut q = Qmp::verified(
+        if let Some(owner) = binding.as_ref().and_then(|b| b.owner.as_ref()) {
+            ensure!(
+                owner.pid == self.pid
+                    && owner.identity == self.identity
+                    && owner.location == self.location,
+                "Conflicting native endpoint ownership"
+            );
+            if force {
+                socket = endpoint::reserved(&socket)?;
+            }
+        }
+        endpoint::check(&socket)?;
+        let q = Qmp::verified(
             &socket,
             self.pid,
             || self.require(h),
             binding.as_ref().map(|b| b.uuid.as_str()),
+            |q| {
+                let name = q.execute("query-name", json!({}))?;
+                if let Some(b) = &binding {
+                    ensure!(name["name"] == b.name, "QMP launch generation changed");
+                } else {
+                    // Python launches use no per-boot UUID. They are bound by the unique
+                    // socket, location and native identity. Never downgrade a Rust launch.
+                    ensure!(
+                        !name["name"]
+                            .as_str()
+                            .is_some_and(|s| s.ends_with(&self.launch)),
+                        "Missing native launch binding"
+                    );
+                }
+                Ok(())
+            },
         )?;
-        let name = q.execute("query-name", json!({}))?;
-        if let Some(b) = binding {
-            ensure!(name["name"] == b.name, "QMP launch generation changed");
-        } else {
-            // Python launches use no per-boot UUID. They are bound by the unique
-            // socket, location and native identity. Never downgrade a Rust launch.
-            ensure!(
-                !name["name"]
-                    .as_str()
-                    .is_some_and(|s| s.ends_with(&self.launch)),
-                "Missing native launch binding"
-            );
-        }
         self.require(h)?;
         Ok(q)
     }
@@ -204,11 +267,28 @@ impl Record {
             self.exited()? && Self::read(h)?.as_ref() == Some(self),
             "Cannot confirm this launch exited"
         );
-        endpoint::remove(h, &self.launch)?;
         let file = h.join(BINDING);
-        if lease::exists(&file)? && lease::read::<Binding>(&file)?.launch == self.launch {
-            std::fs::remove_file(file)?;
+        if lease::exists(&file)? {
+            let b: Binding = lease::read(&file)?;
+            if b.launch == self.launch {
+                ensure!(b.session == self.session, "Binding session changed");
+                if let Some(owner) = b.owner {
+                    ensure!(
+                        owner.pid == self.pid
+                            && owner.identity == self.identity
+                            && owner.location == self.location,
+                        "Invalid endpoint owner"
+                    );
+                    endpoint::remove_pair(h, &self.launch)?;
+                }
+                std::fs::remove_file(file)?;
+            }
         }
+        ensure!(
+            !lease::exists(&endpoint::reserved(&endpoint::path(h, &self.launch)?)?)?,
+            "Unverified reserved monitor. Inspect native launch binding"
+        );
+        endpoint::remove(h, &self.launch)?;
         ensure!(
             Self::read(h)?.as_ref() == Some(self),
             "Launch changed during recovery"

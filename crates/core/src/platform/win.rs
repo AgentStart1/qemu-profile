@@ -196,3 +196,27 @@ pub fn private_new(path: &Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// Hold the process object across the final identity check and dispatch.
+pub fn terminate(pid: u32, verify: impl FnOnce() -> Result<()>) -> Result<()> {
+    // SAFETY: OpenProcess returns an owned handle or null. Keeping that handle
+    // open prevents reuse of the process ID until after the checked dispatch.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: raw is a valid, uniquely owned process handle.
+    let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+    verify()?;
+    // SAFETY: only the kernel object we just verified receives this request.
+    if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}

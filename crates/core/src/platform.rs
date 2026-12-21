@@ -6,11 +6,11 @@ use std::{fs, path::Path, process::Command};
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{file_info, listeners, private_new};
+pub use win::{file_info, listeners, private_new, terminate};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{file_info, listeners, private_new};
+pub use linux::{file_info, listeners, private_new, terminate};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity(String, #[cfg(windows)] u64, #[cfg(unix)] String);

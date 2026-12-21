@@ -91,16 +91,82 @@ fn frame<R: BufRead>(reader: &mut R, mut budget: impl FnMut(&R) -> Result<()>) -
     }
 }
 
+fn connect(path: &Path, pid: u32) -> Result<Socket> {
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    socket
+        .connect_timeout(&SockAddr::unix(path)?, Duration::from_millis(600))
+        .context("Cannot connect to private QMP endpoint")?;
+    ensure!(peer_pid(&socket)? == pid, "QMP peer has changed");
+    Ok(socket)
+}
+
+#[derive(Debug)]
+struct ResponseTimeout;
+impl std::fmt::Display for ResponseTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QMP response timed out")
+    }
+}
+impl std::error::Error for ResponseTimeout {}
+
+// Preserve the verified peer across a timed-out handshake. Reconnecting
+// would both lose the peer and consume another slot in a stalled listen queue.
+#[derive(Debug)]
+struct SilentPeer(Socket);
+impl std::fmt::Display for SilentPeer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("QMP handshake timed out")
+    }
+}
+impl std::error::Error for SilentPeer {}
+
+/// A force request may encounter a wedged event loop. An identity, protocol
+/// or UUID failure never permits the signal path. Only a read timeout can.
+pub enum Power {
+    Acpi(Qmp),
+    Quit(Qmp),
+    Unresponsive(Socket),
+}
+impl Power {
+    pub fn prepare(force: bool, monitor: Result<Qmp>) -> Result<Self> {
+        match monitor {
+            Ok(q) if force => Ok(Self::Quit(q)),
+            Ok(q) => Ok(Self::Acpi(q)),
+            Err(e) if force && e.is::<SilentPeer>() => {
+                Ok(Self::Unresponsive(e.downcast::<SilentPeer>()?.0))
+            }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn dispatch(mut self, pid: u32, verify: impl Fn() -> Result<()>) -> Result<()> {
+        verify()?;
+        match &mut self {
+            Self::Acpi(q) => {
+                q.execute("system_powerdown", json!({}))?;
+            }
+            Self::Quit(q) => match q.execute("quit", json!({})) {
+                Ok(_) => (),
+                Err(e) if e.is::<ResponseTimeout>() => crate::platform::terminate(pid, verify)?,
+                Err(e) => return Err(e),
+            },
+            Self::Unresponsive(peer) => {
+                ensure!(peer_pid(peer)? == pid, "Disconnected QMP peer");
+                crate::platform::terminate(pid, verify)?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Qmp {
     pub fn verified(
         path: &Path,
         pid: u32,
         verify: impl FnOnce() -> Result<()>,
         uuid: Option<&str>,
+        verify_launch: impl FnOnce(&mut Self) -> Result<()>,
     ) -> Result<Self> {
-        let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
-        socket.connect_timeout(&SockAddr::unix(path)?, Duration::from_millis(600))?;
-        ensure!(peer_pid(&socket)? == pid, "QMP peer has changed");
+        let socket = connect(path, pid)?;
         verify()?;
         socket.set_write_timeout(Some(Duration::from_secs(1)))?;
         let mut qmp = Self {
@@ -108,9 +174,17 @@ impl Qmp {
             sequence: 0,
             deadline: Instant::now() + Duration::from_secs(3),
         };
-        ensure!(qmp.read()?.get("QMP").is_some(), "Invalid QMP greeting");
-        qmp.execute("qmp_capabilities", json!({}))?;
-        let id = qmp.execute("query-uuid", json!({}))?;
+        match qmp.handshake(uuid).and_then(|()| verify_launch(&mut qmp)) {
+            Ok(()) => Ok(qmp),
+            Err(e) if e.is::<ResponseTimeout>() => Err(SilentPeer(qmp.socket.into_inner()).into()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn handshake(&mut self, uuid: Option<&str>) -> Result<()> {
+        ensure!(self.read()?.get("QMP").is_some(), "Invalid QMP greeting");
+        self.execute("qmp_capabilities", json!({}))?;
+        let id = self.execute("query-uuid", json!({}))?;
         let actual = uuid::Uuid::parse_str(id["UUID"].as_str().context("Missing QMP UUID")?)?;
         if let Some(expected) = uuid {
             ensure!(
@@ -118,7 +192,7 @@ impl Qmp {
                 "Different VM UUID"
             );
         }
-        Ok(qmp)
+        Ok(())
     }
 
     fn read(&mut self) -> Result<Value> {
@@ -126,9 +200,21 @@ impl Qmp {
         frame(&mut self.socket, |reader| {
             let time = deadline
                 .checked_duration_since(Instant::now())
-                .context("QMP request timed out")?;
+                .ok_or(ResponseTimeout)?;
             reader.get_ref().set_read_timeout(Some(time))?;
             Ok(())
+        })
+        .map_err(|err| {
+            if err.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                )
+            }) {
+                err.context(ResponseTimeout)
+            } else {
+                err
+            }
         })
     }
 

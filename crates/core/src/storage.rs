@@ -16,6 +16,7 @@ use std::{
 };
 
 pub const DISK: &str = "disk.qcow2";
+pub const IDENTITY: &str = "disk-identity.json";
 pub const LAYER: &str = "disk-layer.json";
 pub const PENDING: &str = "disk-layer.pending.json";
 pub const BOOTSTRAP: &str = "layer-after-install.json";
@@ -175,7 +176,23 @@ pub fn generic(p: &Profile, d: &Value, create: bool) -> Result<u64> {
     let parent = d["disk_image"]
         .as_str()
         .map(|s| (Path::new(s), d["format"].as_str().unwrap_or("qcow2")));
+    // Older generic profiles have no receipt. Adopt only after validating a
+    // closed leaf and its declared chain. Never replace a previously seen disk.
+    let receipt = p.home.join(IDENTITY);
+    let prior: Option<Value> = exists(&receipt)?
+        .then(|| lease::read(&receipt))
+        .transpose()?;
+    let backing = || -> Result<Option<Value>> {
+        parent.map(|(path, format)| {
+            Ok(serde_json::json!({"file":path,"format":format,"fingerprint":fingerprint(path)?}))
+        }).transpose()
+    };
+    let before = backing()?;
     if !exists(&disk)? {
+        ensure!(
+            prior.is_none(),
+            "Managed disk missing. Restore the original disk before starting"
+        );
         ensure!(create, "No disk to clone");
         let stage = tempfile::Builder::new()
             .prefix(".disk-")
@@ -200,13 +217,31 @@ pub fn generic(p: &Profile, d: &Value, create: bool) -> Result<u64> {
         }
         tempfile::TempPath::try_from_path(tmp)?.persist_noclobber(&disk)?;
     }
+    let leaf = file_id(&disk)?;
     ensure!(file_info(&disk)?.links == 1, "Shared writable disk");
+    if let Some(old) = &prior {
+        ensure!(
+            old["leaf"] == leaf && old["backing"] == serde_json::to_value(&before)?,
+            "Managed disk or backing image changed"
+        );
+    }
     let size = info(d, &disk, "qcow2", parent)?;
     if parent.is_none() && d.get("disk_size").is_some() {
         ensure!(
             size == bytes(p.disk_size.as_deref().context("Missing capacity")?)?,
             "Disk capacity differs from the configured size"
         );
+    }
+    ensure!(
+        leaf == file_id(&disk)? && before == backing()?,
+        "Disk changed during verification"
+    );
+    let identity =
+        serde_json::json!({"version":1, "leaf":leaf, "backing":before, "virtual_size":size});
+    if let Some(old) = prior {
+        ensure!(old == identity, "Changed disk identity or capacity");
+    } else if create {
+        lease::write(&receipt, &identity, false)?;
     }
     Ok(size)
 }

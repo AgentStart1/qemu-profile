@@ -346,7 +346,10 @@ impl Plan {
             "-serial".into(),
             "none".into(),
             "-nic".into(),
-            "user,model=e1000".into(),
+            match d["mac_address"].as_str() {
+                Some(mac) => format!("user,model=e1000,mac={mac}"),
+                None => "user,model=e1000".into(),
+            },
             "-qmp".into(),
             format!("unix:{},server=on,wait=off", escape(&socket)?),
         ];

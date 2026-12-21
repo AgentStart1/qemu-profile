@@ -493,6 +493,18 @@ impl Catalog {
                     matches!(field(d, "format")?, "qcow2" | "raw"),
                     "Expected qcow2 or raw"
                 );
+                if d.get("mac_address").is_some() {
+                    let mac = field(d, "mac_address")?;
+                    ensure!(
+                        mac.len() == 17
+                            && mac
+                                .split(':')
+                                .all(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                            && u8::from_str_radix(&mac[..2], 16)? & 1 == 0
+                            && mac != "00:00:00:00:00:00",
+                        "Expected a nonzero unicast MAC address"
+                    );
+                }
                 p.home = self.root.join("disks").join(&name);
                 p.accelerator = Some(field(d, "accelerator")?.into());
                 for key in ["disk_image", "installer_iso"] {

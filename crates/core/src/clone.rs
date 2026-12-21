@@ -90,6 +90,10 @@ impl Catalog {
             );
         }
         let (_, dest) = self.prepare(doc.clone(), None)?;
+        // Give the clone its own stable locally administered unicast MAC.
+        let id = &dest.id;
+        doc.data["mac_address"] =
+            json!(format!("52:54:00:{}:{}:{}", &id[..2], &id[2..4], &id[4..6]));
         let _target = self.operation_lock(&dest.id)?;
         let (_temp, dir) = stage(&dest.home)?;
         let disk = dir.join(DISK);
@@ -118,7 +122,7 @@ impl Catalog {
         let mut staged = dest.clone();
         staged.home = dir.clone();
         ensure!(
-            storage::generic(&staged, &doc.data, false)? == size,
+            disk.is_file() && storage::generic(&staged, &doc.data, true)? == size,
             "Clone capacity mismatch"
         );
         storage::run(

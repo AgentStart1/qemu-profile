@@ -292,6 +292,19 @@ def verify(binary, root, env, shutdown_timeout=False):
     assert run('import', 'work.json')['id'] == vm_id
     assert [v['id'] for v in run('list')['machines'] if v['os'] == 'ubuntu'] == [vm_id]
     denied('import', 'work.json')
+    # The path in an imported legacy record may use another spelling.
+    if os.name == 'nt':
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        assert ctypes.windll.kernel32.GetShortPathNameW(str(home), short, len(short))
+        aliases = [str(home).swapcase(), short.value]
+    else:
+        link = root / 'alias'
+        link.symlink_to(home, target_is_directory=True)
+        aliases = [str(link)]
+    for alias in aliases:
+        write(root / 'alias.json', dict(profile, state_dir=alias))
+        assert 'already in your library' in denied('import', 'alias.json')
     assert status()['managed'] and status()['nativeLifecycle']
     assert all(x not in json.dumps(status()) for x in ('private-test-key', 'state_dir', 'access_key'))
     assert run('show', vm_id)['memory'] == 512
@@ -520,7 +533,12 @@ def verify(binary, root, env, shutdown_timeout=False):
         linked = run('clone', 'disk', 'linked', '--linked')
         assert full['id'] != linked['id'] and linked['mode'] == 'linked' and full['mode'] == 'full'
         disks = Path(env['QEMU_PROFILE_HOME']) / 'disks'
+        addresses = set()
         for name in ('full', 'linked'):
+            address = run('show', name)['mac_address']
+            assert address.startswith('52:54:00:') and address not in addresses
+            addresses.add(address)
+            assert f'user,model=e1000,mac={address}' in run('plan', name)['args']
             disk = disks / name / 'disk.qcow2'
             info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', disk]))
             assert ('backing-filename' in info) == (name == 'linked')
@@ -530,6 +548,28 @@ def verify(binary, root, env, shutdown_timeout=False):
         assert hashlib.sha256(base.read_bytes()).digest() == before
         denied('clone', 'full', 'bad', '--linked')
         denied('clone', 'disk', 'full')
+        leaf = disks / 'full/disk.qcow2'
+        saved = leaf.with_name('saved.qcow2')
+        leaf.rename(saved)
+        try:
+            assert 'disk missing' in denied('start', 'full')
+            assert not leaf.exists()
+        finally:
+            saved.rename(leaf)
+        old = root / 'saved.raw'
+        base.rename(old)
+        try:
+            with base.open('xb') as other_image:
+                other_image.truncate(8 * 1024**2)
+            for name in ('disk', 'linked'):
+                assert 'backing image changed' in denied('start', name)
+                assert not (disks / name / 'launch.json').exists()
+            quit_vm('full', run('start', 'full')['launch'])
+        finally:
+            base.unlink(missing_ok=True)
+            old.rename(base)
+        assert hashlib.sha256(base.read_bytes()).digest() == before
+        quit_vm('linked', run('start', 'linked')['launch'])
         base.chmod(0o600)
         print('PASS raw base unchanged, private overlays, full and linked clones', flush=True)
     except BaseException:

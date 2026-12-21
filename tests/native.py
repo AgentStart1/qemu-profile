@@ -178,7 +178,68 @@ def unresponsive(home, launch):
         os.close(fd)
 
 
-def verify(binary, root, env):
+def work_clone(root, receipt, profile, run, denied):
+    """Verify the clone transaction without asking a blank disk to pass SSH."""
+    template = root / uuid.uuid4().hex
+    template.mkdir()
+    base = template / 'base.qcow2'
+    subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', base, '64M'], check=True)
+    base.chmod(0o400)
+    m = base.stat()
+    manifest = dict(version=1, mode='template', base=str(base), virtual_size=64 * 1024**2,
+                    fingerprint=[m.st_dev, m.st_ino, m.st_size, m.st_mtime_ns],
+                    sha256=hashlib.sha256(base.read_bytes()).hexdigest(), installation=receipt,
+                    user='developer', source_name='blank', source_ports=[profile['ssh_port']])
+    key = root / 'disposable'
+    # The test fixture generator runs outside the product's restricted PATH.
+    subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', 'fixture', '-f', key], check=True)
+    seen = set()
+    instances = set()
+    for name in ('first', 'second'):
+        with socket.socket() as s, socket.socket() as q:
+            for sock in (s, q):
+                sock.bind(('127.0.0.1', 0))
+            ssh, qmp = s.getsockname()[1], q.getsockname()[1]
+        target = root / ('clone ' + name)
+        doc = dict(profile, name=name, state_dir=str(target), ssh_port=ssh, qmp_port=qmp,
+                   access_key=str(key), base_image=str(base))
+        del doc['acceptance']
+        write(root / f'{name}.json', doc)
+        vm = run('import', f'{name}.json')['id']
+        meta = template / 'template.json'
+        write(meta, dict(manifest, source_ports=[ssh]))
+        denied('clone', template, name, '--template')
+        assert not target.exists()
+        write(meta, dict(manifest, sha256='0' * 64))
+        denied('clone', template, name, '--template')
+        assert not target.exists()
+        write(meta, manifest)
+        run('clone', template, name, '--template')
+        denied('clone', template, name, '--template')
+        assert run('status', name)['id'] == vm
+        layer = load(target / 'disk-layer.json')
+        assert layer['mode'] == 'clone' and layer['guest'] == str(target)
+        assert layer['instance'] == load(target / 'seed/meta-data')['instance-id']
+        assert hashlib.sha256((target / 'seed.iso').read_bytes()).hexdigest() == layer['seed_sha256']
+        assert layer['binding']['ssh_port'] == ssh and layer['binding']['qmp_port'] == qmp
+        assert not (seen & {vm, ssh, qmp}) and layer['instance'] not in instances
+        seen.update([vm, ssh, qmp])
+        instances.add(layer['instance'])
+        assert not any((target / f).exists() for f in ('known_hosts', 'running.json', 'installed.json',
+                                                      'session.lock', 'test-environment.lock', 'native-launch.json'))
+        leaf = target / 'disk.qcow2'
+        info = json.loads(subprocess.check_output(['qemu-img', 'info', '--output=json', leaf]))
+        assert Path(info['backing-filename']).samefile(base) and not leaf.samefile(base)
+        (target / 'seed.iso').write_bytes(b'corrupted')
+        assert 'seed' in denied('start', vm).lower()
+        assert not (target / 'running.json').exists()
+    assert hashlib.sha256(base.read_bytes()).hexdigest() == manifest['sha256']
+    assert base.stat().st_mtime_ns == m.st_mtime_ns
+    base.chmod(0o600)
+    print('PASS two independent Ubuntu template clones, seed integrity and unique instance identities', flush=True)
+
+
+def verify(binary, root, env, shutdown_timeout=False):
     standalone = root / 'standalone'
     standalone.mkdir()
     cli = standalone / CLI
@@ -186,7 +247,7 @@ def verify(binary, root, env):
 
     def call(*args, program=cli, extra=None):
         return subprocess.run([program, *args, '--json'], capture_output=True, cwd=root,
-                              env={**env, **(extra or {})}, timeout=50)
+                              env={**env, **(extra or {})}, timeout=88 if args[0] == 'restart' else 50)
 
     def run(*args, **kwargs):
         reply = call(*args, **kwargs)
@@ -256,6 +317,26 @@ def verify(binary, root, env):
     assert not run('status', vm_id, extra={'QEMU_GUEST_SCOPE': 'test-only'})['busy']
     denied('start', vm_id)
     reservation.unlink()
+    disk = home / 'disk.qcow2'
+    install = home / 'installed.json'
+    write(install, {'os': 'windows'})
+    assert 'acceptance receipt' in denied('start', vm_id)
+    write(install, {'os': 'ubuntu'})
+    alias = home / 'other.qcow2'
+    os.link(disk, alias)
+    try:
+        assert 'shared' in denied('start', vm_id)
+    finally:
+        alias.unlink()
+    # The first cold boot after a legacy installation seals the accepted
+    # disk as a private base. An invalid marker must not replace the disk.
+    marker = home / 'layer-after-install.json'
+    m = disk.stat()
+    write(marker, {'disk': [0, 0]})
+    assert 'changed' in denied('start', vm_id)
+    assert disk.stat().st_ino == m.st_ino
+    sealed = hashlib.sha256(disk.read_bytes()).hexdigest()
+    write(marker, {'disk': [m.st_dev, m.st_ino]})
     other, _ = fixture(root, 'peer', cli)
     run('import', 'peer.json')
     try:
@@ -269,6 +350,12 @@ def verify(binary, root, env):
         assert status()['state'] == 'ready' and status()['sshStatus'] != 'ready'
         assert status()['qmpReady'] and run('status', 'peer')['qmpReady']
         assert load(other / 'running.json')['pid'] != status()['pid']
+        layer = load(home / 'disk-layer.json')
+        frozen = Path(layer['base'])
+        assert layer['mode'] == 'private' and layer['sha256'] == sealed
+        assert not marker.exists() and not (home / 'disk-layer.pending.json').exists()
+        assert not frozen.samefile(disk) and frozen.stat().st_ino == m.st_ino
+        assert hashlib.sha256(frozen.read_bytes()).hexdigest() == sealed
         if os.name == 'posix':
             assert os.getsid(status()['pid']) == status()['pid']
             assert (home / '.qmp' / launch).stat().st_mode & 0o077 == 0
@@ -278,7 +365,18 @@ def verify(binary, root, env):
         run('screenshot', vm_id, '-o', 'screen.png')
         assert (root / 'screen.png').read_bytes().startswith(PNG)
         denied('screenshot', vm_id, '-o', 'screen.png')
+        denied('screenshot', vm_id, '-o', 'stale.png', '--if-launch', '0' * 32)
+        assert not (root / 'stale.png').exists()
+        def read_monitor(index):
+            if index % 2:
+                run('screenshot', vm_id, '-o', f'concurrent-{index}.png', '--if-launch', launch)
+                assert (root / f'concurrent-{index}.png').read_bytes().startswith(PNG)
+            else:
+                assert status()['qmpReady']
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            list(pool.map(read_monitor, range(6)))
         assert status()['launch'] == launch
+        print('PASS cold layer handoff, concurrent monitor reads and stale capture denial', flush=True)
         print('PASS real TCG, concurrent starts, persistent QMP and PNG', flush=True)
         binding = home / 'native-launch.json'
         old = load(binding)
@@ -307,6 +405,14 @@ def verify(binary, root, env):
             (test / 'owner.json').unlink(missing_ok=True)
             test.rmdir()
         peer = load(other / 'running.json')
+        if shutdown_timeout:
+            # There is no guest OS to acknowledge ACPI. Restart must not
+            # silently issue quit, terminate QEMU, or start another generation.
+            assert 'still pending' in denied('restart', 'peer', '--if-launch', peer['launch'])
+            pending = run('status', 'peer')
+            assert pending['state'] == 'stopping' and pending['qmpReady']
+            assert pending['launch'] == peer['launch'] and pending['pid'] == peer['pid']
+            print('PASS timed-out restart retained the original live instance', flush=True)
         quit_vm('peer', peer['launch'])
         # Reproduce a lease left by an exited owner. Unfinished work, live SSH
         # children and older guest generations must remain protected.
@@ -387,6 +493,15 @@ def verify(binary, root, env):
         quit_vm(vm_id, interrupted)
         assert status()['state'] == 'stopped'
         print('PASS interrupted launcher retained a controllable, unaccepted generation', flush=True)
+        original = frozen.with_name('saved.qcow2')
+        frozen.rename(original)
+        try:
+            denied('start', vm_id)
+            assert not (home / 'running.json').exists()
+        finally:
+            original.rename(frozen)
+        assert hashlib.sha256(frozen.read_bytes()).hexdigest() == sealed
+        work_clone(root, load(home / 'installation.json'), profile, run, denied)
 
         base = root / 'base 磁盘,1.raw'
         with base.open('wb') as stream:
@@ -428,11 +543,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bin', type=Path, default=Path('target/release'))
     parser.add_argument('--archive', type=Path, help='ZIP or artifacts directory with a single ZIP')
+    parser.add_argument('--shutdown-timeout', action='store_true', help='Wait for real ACPI timeout')
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qp2-') as temp:
         root = Path(temp).resolve()
         binary = unpack(options.archive, root) if options.archive else options.bin.resolve()
-        verify(binary, root, isolated(root, tools(root)))
+        verify(binary, root, isolated(root, tools(root)), options.shutdown_timeout)
 
 
 if __name__ == '__main__':

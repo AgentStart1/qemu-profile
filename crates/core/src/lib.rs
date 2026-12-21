@@ -2,8 +2,10 @@
 //! A profile is data. Only an explicit lifecycle command may execute a runtime.
 mod catalog;
 mod compat;
+mod lease;
 mod lifecycle;
 mod native;
+mod platform;
 mod profile;
 mod qmp;
 
@@ -60,12 +62,28 @@ fn publish(path: &Path, bytes: &[u8], replace: bool) -> Result<()> {
 }
 
 fn lock(path: &Path) -> Result<File> {
-    let file = File::options()
+    let mut options = File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         .open(path)?;
+    let meta = file.metadata()?;
+    ensure!(
+        meta.is_file() && !platform::redirected(&meta),
+        "Invalid guard file"
+    );
     file.try_lock()
         .context("Operation in progress. Try again after it finishes")?;
     Ok(file)

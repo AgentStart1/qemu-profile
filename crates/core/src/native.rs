@@ -2,7 +2,9 @@
 //! A launch is published while the CPU is paused, before the first instruction.
 use crate::{
     catalog::{Live, Phase},
-    command, private_dir,
+    command,
+    platform::birth,
+    private_dir,
     profile::Profile,
     publish,
     qmp::Qmp,
@@ -26,79 +28,6 @@ struct Launch {
     pid: u32,
     created: u64,
     shutting_down: bool,
-}
-
-#[cfg(windows)]
-fn birth(pid: u32) -> Result<Option<u64>> {
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::{
-        Foundation::{ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        System::Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-            WaitForSingleObject,
-        },
-    };
-    // SAFETY: OpenProcess returns an owned handle or null. The handle stays
-    // live through both calls, with distinct writable FILETIME outputs.
-    unsafe {
-        let raw = OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-            0,
-            pid,
-        );
-        if raw.is_null() {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-                return Ok(None);
-            }
-            return Err(err.into());
-        }
-        let handle = OwnedHandle::from_raw_handle(raw);
-        match WaitForSingleObject(handle.as_raw_handle(), 0) {
-            WAIT_OBJECT_0 => return Ok(None),
-            WAIT_TIMEOUT => {}
-            _ => return Err(std::io::Error::last_os_error().into()),
-        }
-        let mut start = FILETIME::default();
-        if GetProcessTimes(
-            handle.as_raw_handle(),
-            &mut start,
-            &mut FILETIME::default(),
-            &mut FILETIME::default(),
-            &mut FILETIME::default(),
-        ) == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(Some(
-            (u64::from(start.dwHighDateTime) << 32) | u64::from(start.dwLowDateTime),
-        ))
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn birth(pid: u32) -> Result<Option<u64>> {
-    let text = match fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        value => value?,
-    };
-    let fields = text
-        .rsplit_once(')')
-        .context("Invalid process stat")?
-        .1
-        .split_whitespace()
-        .collect::<Vec<_>>();
-    if fields.first() == Some(&"Z") {
-        return Ok(None);
-    }
-    Ok(Some(
-        fields.get(19).context("Missing process start")?.parse()?,
-    ))
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-fn birth(_: u32) -> Result<Option<u64>> {
-    bail!("Only Windows and Linux are supported")
 }
 
 fn record(p: &Profile) -> PathBuf {
@@ -263,36 +192,7 @@ pub fn start(p: &Profile, d: &Value) -> Result<()> {
     cmd.stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::Foundation::{
-            HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-        };
-        // A supervisor may have launched the CLI with inheritable pipes.
-        // Redirecting the child stdio alone leaves those other handles open
-        // in QEMU and prevents the supervisor from observing EOF.
-        for raw in [
-            std::io::stdin().as_raw_handle(),
-            std::io::stdout().as_raw_handle(),
-            std::io::stderr().as_raw_handle(),
-        ] {
-            if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-                continue;
-            }
-            // SAFETY: the streams retain ownership. Only the inheritance flag changes.
-            unsafe {
-                SetHandleInformation(raw, HANDLE_FLAG_INHERIT, 0);
-            }
-        }
-        cmd.creation_flags(0x00000008 | 0x00000200); // detached, own process group
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
+    crate::platform::detach(&mut cmd)?;
     let pending = p.home.join("starting");
     publish(&pending, id.as_bytes(), false)?;
     let mut child = match cmd.spawn() {

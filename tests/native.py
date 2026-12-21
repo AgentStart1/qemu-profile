@@ -400,6 +400,21 @@ def verify(binary, root, env, shutdown_timeout=False):
         print('PASS real TCG, concurrent starts, persistent QMP and PNG', flush=True)
         binding = home / 'native-launch.json'
         old = load(binding)
+        # Losing the legacy record cannot erase positive evidence that the
+        # native owner is still alive. Queries and editing must agree.
+        running = home / 'running.json'
+        displaced = home / 'displaced-test.json'
+        running.rename(displaced)
+        try:
+            unconfirmed = status()
+            assert unconfirmed['state'] == 'unknown' and unconfirmed['busy'], unconfirmed['state']
+            denied('edit', vm_id, 'work.json', '--if-revision', unconfirmed['revision'])
+            denied('start', vm_id)
+            denied('recover', vm_id)
+            assert load(binding) == old and not running.exists()
+        finally:
+            displaced.rename(running)
+        assert status()['launch'] == launch and status()['qmpReady']
         try:
             write(binding, dict(old, uuid=str(uuid.uuid4())))
             assert status()['state'] == 'unknown'

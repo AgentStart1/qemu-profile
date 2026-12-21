@@ -71,10 +71,10 @@ struct EndpointOwner {
 
 // An old release may have stopped a Rust launch and removed only its own
 // records. Validate the retained generation before reusing its sidecar.
-pub fn reclaim_binding(h: &Path) -> Result<()> {
+fn retired_binding(h: &Path) -> Result<Option<String>> {
     let file = h.join(BINDING);
     if !lease::exists(&file)? {
-        return Ok(());
+        return Ok(None);
     }
     let binding: Binding = lease::read(&file)?;
     ensure!(
@@ -89,8 +89,14 @@ pub fn reclaim_binding(h: &Path) -> Result<()> {
         owner.location == lease::location(h)? && owner.identity.retired(owner.pid)?,
         "Cannot confirm previous native launch exited"
     );
-    endpoint::remove_pair(h, &binding.launch)?;
-    std::fs::remove_file(file)?;
+    Ok(Some(binding.launch))
+}
+
+pub fn reclaim_binding(h: &Path) -> Result<()> {
+    if let Some(launch) = retired_binding(h)? {
+        endpoint::remove_pair(h, &launch)?;
+        std::fs::remove_file(h.join(BINDING))?;
+    }
     Ok(())
 }
 
@@ -367,6 +373,10 @@ pub fn status(p: &Profile) -> Result<Live> {
             || lease::exists(&h.join(crate::storage::PENDING))?
         {
             live.state = Phase::RecoveryRequired;
+        } else {
+            // A missing legacy record alone does not establish that the last
+            // known owner exited. Keep status and edit admission consistent.
+            retired_binding(h)?;
         }
         return Ok(live);
     };

@@ -97,6 +97,16 @@ fn alpine_import_rejects_shell_expansion_and_unknown_controls() {
 }
 
 #[test]
+fn alpine_id_survives_reopening_an_aliased_base() {
+    let mut lab = Lab::new();
+    fs::create_dir_all(lab.c.alpine.join("alias")).unwrap();
+    lab.c.alpine = lab.c.alpine.join("alias").join("..");
+    let draft = lab.c.draft("alpine", "containers").unwrap();
+    let id = lab.c.save(draft, None).unwrap();
+    assert_eq!(lab.ok(&["status", "containers"])["id"], id);
+}
+
+#[test]
 fn alpine_network_uses_the_validated_profile_and_never_guesses_forwarding_on_discovery() {
     let lab = Lab::new();
     fs::create_dir_all(lab.c.alpine.join("vms/alpine-docker")).unwrap();

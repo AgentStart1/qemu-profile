@@ -397,7 +397,8 @@ impl Catalog {
                     .with_context(|| format!("Invalid {k}"))
             };
             p.os = "alpine".into();
-            p.home = self.alpine.join("vms").join(&name);
+            // Explicit catalogs can carry a Windows short path, unlike Catalog::open.
+            p.home = registry_home(&self.alpine)?.join("vms").join(&name);
             p.cpus = n("VM_CPUS", 1024)?;
             p.memory = n("VM_MEMORY", 1048576)?;
             p.ssh = Some(n("SSH_PORT", 65535)? as u16);

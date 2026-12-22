@@ -10,7 +10,10 @@ use std::{
 
 pub fn path(home: &Path, launch: &str) -> Result<PathBuf> {
     ensure!(lease::valid_hex(launch, 32), "Invalid launch identifier");
-    for root in [home.join(".qmp"), user_home()?.join(".qemu-guests/qmp")] {
+    for root in [
+        home.join(".qmp"),
+        user_home()?.join(".qemu-guests").join("qmp"),
+    ] {
         let socket = root.join(launch).join("s");
         if socket.to_str().context("Invalid QMP path")?.len() < 108 {
             return Ok(socket);
@@ -156,6 +159,19 @@ fn remove_endpoint(socket: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn long_state_path_uses_native_fallback_separators() {
+        let launch = lease::token();
+        let socket = path(Path::new(&"a".repeat(108)), &launch).unwrap();
+        let expected = user_home()
+            .unwrap()
+            .join(".qemu-guests")
+            .join("qmp")
+            .join(launch)
+            .join("s");
+        assert_eq!(socket.as_os_str(), expected.as_os_str());
+    }
+
     #[test]
     fn retains_unexpected_endpoint() {
         let temp = tempfile::tempdir().unwrap();

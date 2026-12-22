@@ -158,14 +158,17 @@ mod tests {
     use super::*;
     #[test]
     fn retains_unexpected_endpoint() {
-        let home = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        // Match the resolved state directory supplied by the catalog even
+        // when the Windows runner exposes TEMP under an 8.3 alias.
+        let home = dunce::canonicalize(temp.path()).unwrap();
         let launch = lease::token();
-        let socket = path(home.path(), &launch).unwrap();
+        let socket = path(&home, &launch).unwrap();
         create(&socket).unwrap();
         fs::write(&socket, b"unrelated").unwrap();
-        assert!(remove(home.path(), &launch).is_err());
+        assert!(remove(&home, &launch).is_err());
         assert_eq!(fs::read(&socket).unwrap(), b"unrelated");
         fs::remove_file(&socket).unwrap();
-        remove(home.path(), &launch).unwrap();
+        remove(&home, &launch).unwrap();
     }
 }

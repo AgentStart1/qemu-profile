@@ -9,6 +9,7 @@
 普通工作机内置验收和通用磁盘管理可脱离源码、插件和 `runtime/scripts` 运行。宿主无需安装 Python、uv、Bash、MSYS2、Node.js、Rust 或 Go，也不会调用宿主 PowerShell 脚本。完整包保留兼容目录，单独复制可执行文件时，使用 `ui` 需将两个程序放在一起。
 
 - Windows 桌面需要 WebView2，Linux 桌面需要 WebKitGTK 4.1。使用命令行时无需图形依赖。
+- Windows 上使用中文等非 ASCII 路径时，请选用支持 UTF-8 参数的 QEMU 和 qemu-img。部分构建按系统代码页读取参数，超出字符集的文件名会变成问号。CI 仅对临时测试副本启用 UTF-8，产品不会修改系统设置或外部程序。
 - 启动虚拟机需要可执行的 `qemu-system-x86_64` 与 `qemu-img`。原生磁盘模式要求 QEMU 支持本地 Unix 套接字和 PNG 截图。先运行 `qemu-profile doctor` 查看本机环境。后端列表代表编译选项，实际可用性还取决于宿主虚拟化设置。
 - 内置验收读取原 SSH 私钥和实例目录中的 `known_hosts`。`whpx-reset` 使用已准备的配方缓存，可用 `QEMU_PROFILE_WHPX_RUNTIME` 指向含 `runtime.json` 的目录。原生启动不会下载、构建或安装运行资源。
 - 自动安装、续装、macOS、VirGL、自定义工作机和 Alpine 启停需要兼容目录及 Python 3.10+。建议用 Python 3.12 独立环境执行 `python -m pip install -r runtime/scripts/requirements-guests.txt`，设置 `QEMU_PROFILE_PYTHON`。Alpine 还需要 Bash、gvproxy 和其他[后端依赖](runtime/README.md#前提条件)。Windows 可设置 `QEMU_BASH_BINARY` 指向 Git Bash。

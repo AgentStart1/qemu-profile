@@ -12,7 +12,6 @@ jobs:
     uses: ./.github/workflows/check.yml
     with:
       run-tests: false
-      use-cache: false
 
   publish:
     name: Attach verified packages to the release

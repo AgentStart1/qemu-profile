@@ -7,10 +7,6 @@ on:
         description: Run the CI checks and exercise the packaged programs
         type: boolean
         required: true
-      use-cache:
-        description: Restore dependencies and allow main pushes to save caches
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -31,12 +27,10 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Locate npm downloads
-        if: inputs.use-cache
         id: npm-dir
         shell: bash
         run: echo "path=$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore npm downloads
-        if: inputs.use-cache
         id: npm-cache
         uses: actions/cache/restore@v6
         with:
@@ -48,7 +42,7 @@ jobs:
       - if: inputs.run-tests
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: ${{ inputs.use-cache }}
+          enable-cache: true
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: |
             tests/compatibility.py
@@ -94,8 +88,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin
       - if: inputs.run-tests
         run: rustup component add rustfmt clippy
-      - if: inputs.use-cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: qemu-profile-${{ runner.os }}-${{ runner.arch }}
           cache-bin: false
@@ -152,7 +145,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       - name: Save npm downloads
-        if: inputs.use-cache && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.npm-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.npm-dir.outputs.path }}
@@ -177,13 +170,12 @@ jobs:
           python-version: '3.12'
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: ${{ inputs.use-cache }}
+          enable-cache: true
           save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           cache-dependency-glob: |
             runtime/tests/test-status.py
             runtime/tests/test-status-panel.py
       - name: Restore compatibility dependencies
-        if: inputs.use-cache
         id: runtime-cache
         uses: actions/cache/restore@v6
         with:
@@ -219,7 +211,7 @@ jobs:
           python tests/test-gvproxy-lifecycle.py
           python tests/test-vm-lifecycle.py
       - name: Save compatibility dependencies
-        if: inputs.use-cache && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.runtime-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |
@@ -240,7 +232,6 @@ jobs:
           go-version-file: runtime/scripts/docker-proxy/go.mod
           cache: false
       - name: Restore Go modules and build outputs
-        if: inputs.use-cache
         id: go-cache
         uses: actions/cache/restore@v6
         with:
@@ -251,7 +242,7 @@ jobs:
       - run: go test -race ./...
         working-directory: runtime/scripts/docker-proxy
       - name: Save Go modules and build outputs
-        if: inputs.use-cache && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: |

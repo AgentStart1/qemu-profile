@@ -40,7 +40,7 @@ python scripts/package.py
 
 仅主分支推送保存 Actions 缓存，PR 只读恢复。PR 可恢复同平台、同工具链的主分支缓存。桌面和运行时前端按各自的 npm 锁文件缓存，pip、uv、Go 和 Playwright 也分别使用对应的依赖文件或测试脚本生成缓存键。
 
-发布前更新项目版本并在目标提交上创建标签。正式版或预发布版发布后，工作流构建该标签。发布构建不运行测试或读写 Actions 缓存。打包校验成功后，上传任务下载本次运行的产物，核对两个 ZIP 的校验值，再把这四个文件附到触发构建的 Release。重跑时跳过内容相同的附件，保留已有的同名文件。仅推送标签或保存草稿不会上传附件。
+发布前更新项目版本并在目标提交上创建标签。正式版或预发布版发布后，工作流构建该标签。发布构建只读恢复依赖缓存，不重复运行测试。打包校验成功后，上传任务下载本次运行的产物，核对两个 ZIP 的校验值，再把这四个文件附到触发构建的 Release。重跑时跳过内容相同的附件，保留已有的同名文件。仅推送标签或保存草稿不会上传附件。
 
 [Dependabot](.github/dependabot.yml) 每周按 GitHub Actions、Cargo、npm、pip、Go 模块和 Docker 分组检查版本更新。两个 npm 目录共用一组。启用安全更新后，各生态的安全修复单独成组。若更新 `runtime/ui` 后生成的面板有变化，运行 `npm ci --prefix runtime/ui` 和 `npm run build --prefix runtime/ui`，将更新的 `runtime/templates/status-panel.html` 一并提交。
 
